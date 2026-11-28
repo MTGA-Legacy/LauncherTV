@@ -49,17 +49,24 @@ jobs:
           grep -F "package: name='com.gathin.tvhome'" "$RUNNER_TEMP/apk-info.txt"
 
       - name: Sign installable API 19 release APK
+        env:
+          API19_TEST_KEYSTORE_BASE64: ${{ secrets.API19_TEST_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
+          test -n "$API19_TEST_KEYSTORE_BASE64" || {
+            echo 'Configure the persistent API19_TEST_KEYSTORE_BASE64 Actions secret.' >&2
+            exit 1
+          }
           key="$RUNNER_TEMP/api19-test.jks"
-          keytool -genkeypair -v -keystore "$key" -storepass android -keypass android \
-            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          printf '%s' "$API19_TEST_KEYSTORE_BASE64" | base64 --decode > "$key"
           tools="$ANDROID_HOME/build-tools/36.0.0"
+          aligned="$RUNNER_TEMP/launcher-release-aligned.apk"
           signed=launcher/build/outputs/apk/release/LauncherTV-api19.apk
+          "$tools/zipalign" -p -f 4 launcher/build/outputs/apk/release/launcher-release-unsigned.apk "$aligned"
           "$tools/apksigner" sign --ks "$key" --ks-pass pass:android --key-pass pass:android \
             --v1-signing-enabled true --v2-signing-enabled true \
-            --out "$signed" launcher/build/outputs/apk/release/launcher-release-unsigned.apk
+            --out "$signed" "$aligned"
+          "$tools/zipalign" -c -v 4 "$signed"
           "$tools/apksigner" verify --verbose "$signed" | tee "$RUNNER_TEMP/api19-signature.txt"
           grep -F 'Verified using v1 scheme (JAR signing): true' "$RUNNER_TEMP/api19-signature.txt"
           "$tools/aapt" dump badging "$signed" | grep -Fx "sdkVersion:'19'"
@@ -67,8 +74,6 @@ jobs:
       - name: Save APK artifacts
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: LauncherTV-api19-${{ github.run_number }}
-          path: |
-            launcher/build/outputs/apk/debug/launcher-debug.apk
-            launcher/build/outputs/apk/release/LauncherTV-api19.apk
+          name: LauncherTV-api19-release-${{ github.run_number }}
+          path: launcher/build/outputs/apk/release/LauncherTV-api19.apk
           if-no-files-found: error
