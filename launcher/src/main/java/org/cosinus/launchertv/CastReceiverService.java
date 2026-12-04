@@ -62,6 +62,7 @@ public class CastReceiverService extends Service {
 	public static final String EXTRA_COMMAND = "command";
 	public static final String EXTRA_URL = "url";
 	public static final String EXTRA_SEEK_SECONDS = "seek_seconds";
+	public static final String EXTRA_VOLUME = "volume";
 	public static final String EXTRA_STATE = "state";
 	public static final String EXTRA_POSITION_MS = "position_ms";
 	public static final String EXTRA_DURATION_MS = "duration_ms";
@@ -70,6 +71,7 @@ public class CastReceiverService extends Service {
 	public static final String COMMAND_PAUSE = "pause";
 	public static final String COMMAND_STOP = "stop";
 	public static final String COMMAND_SEEK = "seek";
+	public static final String COMMAND_VOLUME = "volume";
 
 	private static final int HTTP_PORT = 8765;
 	private static final int SSDP_PORT = 1900;
@@ -87,6 +89,7 @@ public class CastReceiverService extends Service {
 	private ServerSocket serverSocket;
 	private Thread serverThread;
 	private Thread ssdpThread;
+	private Thread eventThread;
 	private WifiManager.MulticastLock multicastLock;
 	private String currentUri = "";
 	private String transportState = "STOPPED";
@@ -104,6 +107,7 @@ public class CastReceiverService extends Service {
 		startAirPlayReceiver();
 		acquireMulticastLock();
 		startServers();
+		startEventNotifier();
 	}
 
 	@Override
@@ -123,6 +127,9 @@ public class CastReceiverService extends Service {
 			} catch (IOException ignored) {
 				// The server is already stopping.
 			}
+		}
+		if (eventThread != null) {
+			eventThread.interrupt();
 		}
 		if (multicastLock != null && multicastLock.isHeld()) {
 			multicastLock.release();
@@ -204,6 +211,30 @@ public class CastReceiverService extends Service {
 			}
 		}, "mtga-cast-ssdp");
 		ssdpThread.start();
+	}
+
+	private void startEventNotifier() {
+		eventThread = new Thread(new Runnable() {
+			@Override
+			public void run() {
+				while (running) {
+					try {
+						Thread.sleep(5000);
+					} catch (InterruptedException exception) {
+						Thread.currentThread().interrupt();
+						return;
+					}
+					boolean playing;
+					synchronized (stateLock) {
+						playing = "PLAYING".equals(transportState);
+					}
+					if (playing) {
+						notifyEventChange("AVTransport");
+					}
+				}
+			}
+		}, "mtga-gena-position");
+		eventThread.start();
 	}
 
 	private void runHttpServer() {
@@ -295,6 +326,26 @@ public class CastReceiverService extends Service {
 		DatagramPacket reply = new DatagramPacket(bytes, bytes.length,
 				request.getAddress(), request.getPort());
 		socket.send(reply);
+		if ("ssdp:all".equals(lower)) {
+			sendDialSearchResponse(socket, request);
+		}
+	}
+
+	private void sendDialSearchResponse(MulticastSocket socket, DatagramPacket request)
+			throws IOException {
+		String address = localAddress();
+		String response = "HTTP/1.1 200 OK\r\n"
+				+ "CACHE-CONTROL: max-age=1800\r\n"
+				+ "DATE: " + new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US)
+				.format(new Date()) + "\r\n"
+				+ "EXT:\r\n"
+				+ "LOCATION: http://" + address + ":" + HTTP_PORT + "/dial/device.xml\r\n"
+				+ "APPLICATION-URL: http://" + address + ":" + HTTP_PORT + "/apps/\r\n"
+				+ "SERVER: MTGA-LauncherTV/1.0 UPnP/1.0 DIAL/1.0\r\n"
+				+ "ST: " + DIAL_SERVICE + "\r\n"
+				+ "USN: " + DEVICE_UUID + "::" + DIAL_SERVICE + "\r\n\r\n";
+		byte[] bytes = response.getBytes(Charset.forName("US-ASCII"));
+		socket.send(new DatagramPacket(bytes, bytes.length, request.getAddress(), request.getPort()));
 	}
 
 	private String handleGet(String path) {
@@ -388,7 +439,7 @@ public class CastReceiverService extends Service {
 				positionAnchorMs = System.currentTimeMillis();
 				transportState = "STOPPED";
 			}
-			notifyEventChange();
+			notifyEventChange("AVTransport");
 			return;
 		}
 		if ("Play".equals(action)) {
@@ -398,19 +449,19 @@ public class CastReceiverService extends Service {
 			}
 			broadcastCommand(COMMAND_PLAY, 0);
 			startPlaybackActivity();
-			notifyEventChange();
+			notifyEventChange("AVTransport");
 			return;
 		}
 		if ("Pause".equals(action)) {
 			setTransportState("PAUSED");
 			broadcastCommand(COMMAND_PAUSE, 0);
-			notifyEventChange();
+			notifyEventChange("AVTransport");
 			return;
 		}
 		if ("Stop".equals(action)) {
 			setTransportState("STOPPED");
 			broadcastCommand(COMMAND_STOP, 0);
-			notifyEventChange();
+			notifyEventChange("AVTransport");
 			return;
 		}
 		if ("Seek".equals(action)) {
@@ -420,18 +471,21 @@ public class CastReceiverService extends Service {
 				positionAnchorMs = System.currentTimeMillis();
 			}
 			broadcastCommand(COMMAND_SEEK, target / 1000);
-			notifyEventChange();
+			notifyEventChange("AVTransport");
 		}
 	}
 
 	private String handleRenderingControl(String action, String body) {
 		if ("SetVolume".equals(action)) {
+			int desiredVolume = volume;
 			try {
-				volume = Math.max(0, Math.min(100, Integer.parseInt(xmlTag(body, "DesiredVolume"))));
+				desiredVolume = Math.max(0, Math.min(100, Integer.parseInt(xmlTag(body, "DesiredVolume"))));
 			} catch (NumberFormatException ignored) {
 				// Keep the last valid volume.
 			}
-			notifyEventChange();
+			volume = desiredVolume;
+			broadcastVolumeCommand(desiredVolume);
+			notifyEventChange("RenderingControl");
 			return "";
 		}
 		if ("GetVolume".equals(action)) {
@@ -449,8 +503,10 @@ public class CastReceiverService extends Service {
 
 	private void startPlaybackActivity() {
 		String uri;
+		int currentVolume;
 		synchronized (stateLock) {
 			uri = currentUri;
+			currentVolume = volume;
 		}
 		if (uri.length() == 0) {
 			return;
@@ -458,6 +514,7 @@ public class CastReceiverService extends Service {
 		try {
 			Intent intent = new Intent(this, CastPlaybackActivity.class)
 					.putExtra(EXTRA_URL, uri)
+					.putExtra(EXTRA_VOLUME, currentVolume)
 					.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
 			startActivity(intent);
 		} catch (RuntimeException exception) {
@@ -474,6 +531,14 @@ public class CastReceiverService extends Service {
 		sendBroadcast(intent);
 	}
 
+	private void broadcastVolumeCommand(int desiredVolume) {
+		Intent intent = new Intent(ACTION_CAST_COMMAND)
+				.setPackage(getPackageName())
+				.putExtra(EXTRA_COMMAND, COMMAND_VOLUME)
+				.putExtra(EXTRA_VOLUME, desiredVolume);
+		sendBroadcast(intent);
+	}
+
 	private void updatePlayerState(Intent intent) {
 		String state = intent.getStringExtra(EXTRA_STATE);
 		if (state == null) {
@@ -485,7 +550,7 @@ public class CastReceiverService extends Service {
 			durationMs = intent.getLongExtra(EXTRA_DURATION_MS, durationMs);
 			positionAnchorMs = System.currentTimeMillis();
 		}
-		notifyEventChange();
+		notifyEventChange("AVTransport");
 	}
 
 	private void setTransportState(String state) {
@@ -503,11 +568,14 @@ public class CastReceiverService extends Service {
 		if (!path.endsWith("/events")) {
 			return HttpResponse.notFound();
 		}
+		String service = path.indexOf("RenderingControl") >= 0 ? "RenderingControl"
+				: path.indexOf("ConnectionManager") >= 0 ? "ConnectionManager" : "AVTransport";
 		String sid = headers.get("sid");
 		String callback = headers.get("callback");
 		String timeout = headers.get("timeout");
 		long expiration = System.currentTimeMillis() + parseTimeout(timeout);
 		EventSubscription subscription = null;
+		boolean newSubscription = false;
 		synchronized (stateLock) {
 			if (sid != null && sid.length() > 0) {
 				for (EventSubscription item : eventSubscriptions) {
@@ -524,17 +592,20 @@ public class CastReceiverService extends Service {
 				if (callback == null || callback.length() == 0) {
 					return HttpResponse.error(400, "Bad Request");
 				}
-				subscription = EventSubscription.create(callback, expiration);
+				subscription = EventSubscription.create(callback, expiration, service);
 				eventSubscriptions.add(subscription);
+				newSubscription = true;
 			}
 		}
-		final EventSubscription initial = subscription;
-		new Thread(new Runnable() {
-			@Override
-			public void run() {
-				sendEvent(initial);
-			}
-		}, "mtga-gena-initial").start();
+		if (newSubscription) {
+			final EventSubscription initial = subscription;
+			new Thread(new Runnable() {
+				@Override
+				public void run() {
+					sendEvent(initial);
+				}
+			}, "mtga-gena-initial").start();
+		}
 		return HttpResponse.empty(200, "OK")
 				.header("SID", subscription.sid)
 				.header("TIMEOUT", "Second-" + ((subscription.expiresAt - System.currentTimeMillis()) / 1000));
@@ -573,7 +644,7 @@ public class CastReceiverService extends Service {
 		return 1800 * 1000L;
 	}
 
-	private void notifyEventChange() {
+	private void notifyEventChange(final String service) {
 		final List<EventSubscription> snapshot = new ArrayList<EventSubscription>();
 		long now = System.currentTimeMillis();
 		synchronized (stateLock) {
@@ -582,7 +653,7 @@ public class CastReceiverService extends Service {
 				EventSubscription subscription = iterator.next();
 				if (subscription.expiresAt <= now) {
 					iterator.remove();
-				} else {
+				} else if (service.equals(subscription.service)) {
 					snapshot.add(subscription);
 				}
 			}
@@ -619,11 +690,19 @@ public class CastReceiverService extends Service {
 				+ " RelativeTimePosition=\"" + formatTime(position) + "\""
 				+ " TrackDuration=\"" + formatTime(duration) + "\"/></Event>";
 		String body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
-				+ "<e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\">"
-				+ "<e:property><LastChange xmlns=\"urn:schemas-upnp-org:metadata-1-0/AVT/\">"
-				+ escapeXml(event) + "</LastChange></e:property>"
-				+ "<e:property><Volume xmlns=\"urn:schemas-upnp-org:metadata-1-0/RCS/\""
-				+ " channel=\"Master\" val=\"" + currentVolume + "\"/></e:property></e:propertyset>";
+				+ "<e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\"><e:property>";
+		if ("RenderingControl".equals(subscription.service)) {
+			String renderingEvent = "<Event xmlns=\"urn:schemas-upnp-org:metadata-1-0/RCS/\">"
+					+ "<InstanceID val=\"0\" Volume=\"" + currentVolume
+					+ "\" channel=\"Master\"/></Event>";
+			body += "<LastChange xmlns=\"urn:schemas-upnp-org:metadata-1-0/RCS/\">"
+					+ escapeXml(renderingEvent) + "</LastChange></e:property></e:propertyset>";
+		} else if ("AVTransport".equals(subscription.service)) {
+			body += "<LastChange xmlns=\"urn:schemas-upnp-org:metadata-1-0/AVT/\">"
+					+ escapeXml(event) + "</LastChange></e:property></e:propertyset>";
+		} else {
+			body += "</e:property></e:propertyset>";
+		}
 		Socket socket = new Socket();
 		try {
 			socket.connect(new InetSocketAddress(subscription.host, subscription.port), 1500);
@@ -689,7 +768,7 @@ public class CastReceiverService extends Service {
 		return "<service><serviceType>" + type + "</serviceType>"
 				+ "<serviceId>urn:upnp-org:serviceId:" + serviceId + "</serviceId>"
 				+ "<SCPDURL>" + scpd + "</SCPDURL><controlURL>" + control
-				+ "</controlURL><eventSubURL>/events</eventSubURL></service>";
+				+ "</controlURL><eventSubURL>/" + serviceId + "/events</eventSubURL></service>";
 	}
 
 	private String scpd(String service) {
@@ -702,7 +781,9 @@ public class CastReceiverService extends Service {
 					+ "</argumentList></action>"
 					+ simpleAction("Play", "Speed") + simpleAction("Pause", null) + simpleAction("Stop", null)
 					+ simpleAction("Seek", "Unit|Target") + simpleAction("GetTransportInfo", null)
-					+ simpleAction("GetPositionInfo", null);
+					+ simpleAction("GetPositionInfo", null) + simpleAction("GetMediaInfo", null)
+					+ simpleAction("GetDeviceCapabilities", null) + simpleAction("GetTransportSettings", null)
+					+ simpleAction("GetCurrentTransportActions", null);
 		} else if ("RenderingControl".equals(service)) {
 			actions = simpleAction("GetVolume", null) + simpleAction("SetVolume", "DesiredVolume");
 		} else {
@@ -752,8 +833,30 @@ public class CastReceiverService extends Service {
 			synchronized (stateLock) {
 				return "<Track>1</Track><TrackDuration>" + formatTime(durationMs)
 						+ "</TrackDuration><RelTime>" + formatTime(getPositionMsLocked())
-						+ "</RelTime><AbsTime>" + formatTime(getPositionMsLocked()) + "</AbsTime>";
+						+ "</RelTime><AbsTime>" + formatTime(getPositionMsLocked())
+						+ "</AbsTime><TrackURI>" + escapeXml(currentUri)
+						+ "</TrackURI><TrackMetaData></TrackMetaData>";
 			}
+		}
+		if ("GetMediaInfo".equals(action)) {
+			synchronized (stateLock) {
+				return "<NrTracks>1</NrTracks><MediaDuration>" + formatTime(durationMs)
+						+ "</MediaDuration><CurrentURI>" + escapeXml(currentUri)
+						+ "</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>"
+						+ "<NextURI></NextURI><NextURIMetaData></NextURIMetaData>"
+						+ "<PlayMedium>NETWORK</PlayMedium><RecordMedium>NOT_IMPLEMENTED</RecordMedium>"
+						+ "<WriteStatus>NOT_IMPLEMENTED</WriteStatus>";
+			}
+		}
+		if ("GetDeviceCapabilities".equals(action)) {
+			return "<PlayMedia>NETWORK</PlayMedia><RecMedia>NOT_IMPLEMENTED</RecMedia>"
+					+ "<RecQualityModes>NOT_IMPLEMENTED</RecQualityModes>";
+		}
+		if ("GetTransportSettings".equals(action)) {
+			return "<PlayMode>NORMAL</PlayMode><RecQualityMode>NOT_IMPLEMENTED</RecQualityMode>";
+		}
+		if ("GetCurrentTransportActions".equals(action)) {
+			return "<Actions>Play,Pause,Stop,Seek</Actions>";
 		}
 		return "";
 	}
@@ -849,21 +952,24 @@ public class CastReceiverService extends Service {
 
 	private static final class EventSubscription {
 		private final String sid;
+		private final String service;
 		private final String host;
 		private final int port;
 		private final String path;
 		private long expiresAt;
 		private int sequence;
 
-		private EventSubscription(String sid, String host, int port, String path, long expiresAt) {
+		private EventSubscription(String sid, String service, String host, int port, String path,
+				long expiresAt) {
 			this.sid = sid;
+			this.service = service;
 			this.host = host;
 			this.port = port;
 			this.path = path;
 			this.expiresAt = expiresAt;
 		}
 
-		private static EventSubscription create(String callback, long expiresAt) {
+		private static EventSubscription create(String callback, long expiresAt, String service) {
 			String value = callback.trim();
 			if (value.startsWith("<") && value.endsWith(">")) {
 				value = value.substring(1, value.length() - 1);
@@ -875,7 +981,7 @@ public class CastReceiverService extends Service {
 				if (path == null || path.length() == 0) {
 					path = "/";
 				}
-				return new EventSubscription("uuid:" + UUID.randomUUID().toString(),
+				return new EventSubscription("uuid:" + UUID.randomUUID().toString(), service,
 						url.getHost(), port, path, expiresAt);
 			} catch (Exception exception) {
 				throw new IllegalArgumentException("Invalid GENA callback", exception);

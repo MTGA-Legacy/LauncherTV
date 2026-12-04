@@ -32,6 +32,8 @@ public class CastPlaybackActivity extends Activity {
 	private boolean airPlayMode;
 	private double startPosition;
 	private boolean relativeStartPosition;
+	private MediaPlayer preparedPlayer;
+	private int playbackVolume = 100;
 
 	private final BroadcastReceiver commandReceiver = new BroadcastReceiver() {
 		@Override
@@ -40,7 +42,8 @@ public class CastPlaybackActivity extends Activity {
 				return;
 			}
 			handleCommand(intent.getStringExtra(CastReceiverService.EXTRA_COMMAND),
-					intent.getLongExtra(CastReceiverService.EXTRA_SEEK_SECONDS, 0));
+					intent.getLongExtra(CastReceiverService.EXTRA_SEEK_SECONDS, 0),
+					intent.getIntExtra(CastReceiverService.EXTRA_VOLUME, playbackVolume));
 		}
 	};
 
@@ -59,6 +62,8 @@ public class CastPlaybackActivity extends Activity {
 		videoView.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
 			@Override
 			public void onPrepared(MediaPlayer mediaPlayer) {
+				preparedPlayer = mediaPlayer;
+				preparedPlayer.setVolume(playbackVolume / 100.0f, playbackVolume / 100.0f);
 				if (airPlayMode && startPosition > 0) {
 					long positionMs = relativeStartPosition
 							? (long) (videoView.getDuration() * startPosition)
@@ -110,13 +115,14 @@ public class CastPlaybackActivity extends Activity {
 		if (videoView != null) {
 			videoView.stopPlayback();
 		}
+		preparedPlayer = null;
 		super.onDestroy();
 	}
 
 	@Override
 	@SuppressLint("GestureBackNavigation")
 	public void onBackPressed() {
-		handleCommand(CastReceiverService.COMMAND_STOP, 0);
+		handleCommand(CastReceiverService.COMMAND_STOP, 0, playbackVolume);
 	}
 
 	@Override
@@ -124,7 +130,7 @@ public class CastPlaybackActivity extends Activity {
 		if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_ENTER
 				|| keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
 			handleCommand(videoView.isPlaying() ? CastReceiverService.COMMAND_PAUSE
-					: CastReceiverService.COMMAND_PLAY, 0);
+					: CastReceiverService.COMMAND_PLAY, 0, playbackVolume);
 			return true;
 		}
 		if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
@@ -142,6 +148,8 @@ public class CastPlaybackActivity extends Activity {
 		String url = intent == null ? null : intent.getStringExtra(CastReceiverService.EXTRA_URL);
 		airPlayMode = intent != null && intent.getBooleanExtra(AirPlayReceiverService.EXTRA_AIRPLAY_MODE, false);
 		startPosition = intent == null ? 0 : intent.getDoubleExtra(AirPlayReceiverService.EXTRA_START_POSITION, 0);
+		playbackVolume = intent == null ? playbackVolume
+				: intent.getIntExtra(CastReceiverService.EXTRA_VOLUME, playbackVolume);
 		relativeStartPosition = intent != null
 				&& intent.getBooleanExtra(AirPlayReceiverService.EXTRA_START_POSITION_RELATIVE, true);
 		if (url == null || url.length() == 0) {
@@ -153,7 +161,7 @@ public class CastPlaybackActivity extends Activity {
 		}
 	}
 
-	private void handleCommand(String command, long seekSeconds) {
+	private void handleCommand(String command, long seekSeconds, int requestedVolume) {
 		if (CastReceiverService.COMMAND_PLAY.equals(command)) {
 			if (!videoView.isPlaying()) {
 				videoView.start();
@@ -171,6 +179,16 @@ public class CastPlaybackActivity extends Activity {
 		} else if (CastReceiverService.COMMAND_SEEK.equals(command)) {
 			videoView.seekTo((int) Math.max(0, seekSeconds * 1000));
 			sendPlayerState(videoView.isPlaying() ? "PLAYING" : "PAUSED");
+		} else if (CastReceiverService.COMMAND_VOLUME.equals(command)) {
+			setPlaybackVolume(requestedVolume);
+		}
+	}
+
+	private void setPlaybackVolume(int volume) {
+		playbackVolume = Math.max(0, Math.min(100, volume));
+		if (preparedPlayer != null) {
+			float gain = playbackVolume / 100.0f;
+			preparedPlayer.setVolume(gain, gain);
 		}
 	}
 

@@ -22,14 +22,19 @@ Android API 19 可用的 Java `Service`、`ServerSocket` 和 `MediaPlayer` 实�
 
 ### DLNA GENA 状态事件
 
-`/events` 支持 `SUBSCRIBE`、续订和 `UNSUBSCRIBE`。订阅成功后会向控制端的 `CALLBACK`
-地址发送 `NOTIFY`，同步 `TransportState`、当前 URI、播放位置、时长和音量。订阅超时会自动清理。
+`/AVTransport/events`、`/RenderingControl/events` 支持 `SUBSCRIBE`、续订和 `UNSUBSCRIBE`，
+旧的 `/events` 路径仍兼容为 AVTransport 事件。订阅成功后会向控制端的 `CALLBACK` 地址发送
+`NOTIFY`，同步 `TransportState`、当前 URI、播放位置、时长和音量；播放期间每 5 秒同步一次位置，
+订阅超时会自动清理。
 
 ### DIAL 应用发现
 
 SSDP 同时响应 `urn:dial-multiscreen-org:service:dial:1`，并提供 `/dial/device.xml`、
 `/apps/MTGALauncherTV`。DIAL 客户端可以查询状态、POST 启动桌面或 DELETE 停止应用；它只负责
 发现和启动入口，POST 会打开桌面，DELETE 将应用状态置为 stopped 并停止当前播放；媒体传输仍使用 DLNA 或 AirPlay。
+
+DLNA AVTransport 还提供媒体信息、设备能力、传输设置和当前可用动作查询；RenderingControl 的
+`SetVolume` 会同步到当前 `MediaPlayer` 的左右声道音量。
 
 AirPlay URL 视频使用同一个 `CastPlaybackActivity` 播放器，支持 `POST /play` 的
 `Content-Location` 和 `Start-Position`，并处理 `/rate`、`/scrub`、`/stop` 控制。
