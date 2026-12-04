@@ -29,9 +29,11 @@ jobs:
           cache: gradle
 
       - name: Set up Android SDK 37
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools platforms;android-37 build-tools;37.0.0'
+          cmdline-tools-version: '16111833'
+          log-accepted-android-sdk-licenses: false
+          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
 
       - name: Build, lint and checkstyle
         run: ./gradlew --no-daemon assembleDebug assembleRelease lintDebug checkstyle

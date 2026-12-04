@@ -48,9 +48,11 @@ jobs:
 
       - name: Set up Android SDK
         if: ${{ env.ACT != 'true' }}
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools platforms;android-37 build-tools;37.0.0'
+          cmdline-tools-version: '16111833'
+          log-accepted-android-sdk-licenses: false
+          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
 
       - name: Build and check
         run: ./gradlew --no-daemon assembleDebug assembleRelease lintDebug checkstyle
