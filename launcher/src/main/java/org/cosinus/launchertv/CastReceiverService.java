@@ -31,6 +31,7 @@ import java.io.InputStream;
 import java.net.DatagramPacket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.MulticastSocket;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
@@ -201,8 +202,9 @@ public class CastReceiverService extends Service {
 		MulticastSocket socket = null;
 		try {
 			InetAddress group = InetAddress.getByName(SSDP_GROUP);
-			socket = new MulticastSocket(SSDP_PORT);
+			socket = new MulticastSocket(null);
 			socket.setReuseAddress(true);
+			socket.bind(new InetSocketAddress(SSDP_PORT));
 			socket.setSoTimeout(1000);
 			socket.joinGroup(group);
 			byte[] buffer = new byte[4096];
