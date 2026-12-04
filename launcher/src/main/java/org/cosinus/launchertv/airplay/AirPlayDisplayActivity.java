@@ -5,6 +5,7 @@
 package org.cosinus.launchertv.airplay;
 
 import android.app.Activity;
+import android.annotation.SuppressLint;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Bundle;
@@ -84,6 +85,7 @@ public final class AirPlayDisplayActivity extends Activity
 	}
 
 	@Override
+	@SuppressLint("GestureBackNavigation")
 	public boolean onKeyDown(int keyCode, KeyEvent event) {
 		if (keyCode == KeyEvent.KEYCODE_BACK) {
 			AirPlayReceiverService service = AirPlayReceiverService.instance();
