@@ -8,6 +8,7 @@
 
 package org.cosinus.launchertv;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -101,6 +102,7 @@ public class CastPlaybackActivity extends Activity {
 	}
 
 	@Override
+	@SuppressLint("GestureBackNavigation")
 	public void onBackPressed() {
 		handleCommand(CastReceiverService.COMMAND_STOP, 0);
 	}
