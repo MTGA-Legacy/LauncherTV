@@ -125,6 +125,17 @@
 			android:name=".CastReceiverService"
 			android:foregroundServiceType="mediaPlayback"
 			android:exported="false" />
+		<activity
+			android:name=".airplay.AirPlayDisplayActivity"
+			android:configChanges="keyboard|keyboardHidden|orientation|screenSize|navigation"
+			android:excludeFromRecents="true"
+			android:exported="false"
+			android:launchMode="singleTask"
+			android:screenOrientation="landscape"
+			android:theme="@style/Theme.AppCompat.Light.NoActionBar.FullScreen" />
+		<service
+			android:name=".airplay.AirPlayReceiverService"
+			android:exported="false" />
 	</application>
 
 </manifest>

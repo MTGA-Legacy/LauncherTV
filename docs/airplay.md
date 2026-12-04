@@ -1,0 +1,33 @@
+# AirPlay 被投屏接收端
+
+MTGA LauncherTV 现在同时提供两条接收路径：
+
+- AirPlay 1：通过 `_airplay._tcp` 和 `_raop._tcp` mDNS 广播，控制端口为 `7000`。
+- DLNA/UPnP：保留原有 SSDP 广播和 HTTP 控制端口 `8765`。
+
+AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/exgota/android-tv-airplay-receiver)
+的纯 Java 协议实现，移植到 API 19，并接入现有的后台 `CastReceiverService` 生命周期。支持：
+
+- iPhone、iPad 和 Mac 的 AirPlay 1 屏幕镜像（H.264）；
+- AAC-ELD、AAC-LC、ALAC、PCM 音频；
+- AirPlay 图片；
+- Legacy Pairing、FairPlay SAP v1 和 AirPlay timing；
+- Android `MediaCodec`、`AudioTrack` 硬件/系统解码。
+
+## API 19 适配
+
+`MediaCodec` 在 API 21 才提供单个输入/输出缓冲区访问器，因此渲染器在 API 19 使用
+`getInputBuffers()` 和 `getOutputBuffers()`，API 21 以上才使用新接口。镜像分辨率固定在
+720p 或 1080p，避免旧电视的 4K 能力探测和新 API 依赖。
+
+## 限制
+
+- 这是 AirPlay 1 接收端，不是 AirPlay 2；
+- FairPlay DRM 内容（例如 Netflix、Apple TV+）不能保证工作；
+- Miracast、Chromecast 和乐播私有协议不属于此实现；
+- 实际视频编码和 HLS/音频能力仍取决于电视固件的解码器。
+
+## 许可证与来源
+
+协议和 FairPlay 代码按 GPLv3 发布，保留上游版权与 `docs/LICENSE-java-airplay-lib` 许可说明。
+项目整体因此按 GPLv3 分发；发布 APK 时应同时提供对应源码。

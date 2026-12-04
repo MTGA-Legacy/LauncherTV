@@ -45,6 +45,8 @@ import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.cosinus.launchertv.airplay.AirPlayReceiverService;
+
 /** UPnP/DLNA MediaRenderer kept alive independently from the launcher UI. */
 public class CastReceiverService extends Service {
 	public static final String ACTION_CAST_COMMAND =
@@ -89,6 +91,7 @@ public class CastReceiverService extends Service {
 	public void onCreate() {
 		super.onCreate();
 		startForegroundCompat();
+		startAirPlayReceiver();
 		acquireMulticastLock();
 		startServers();
 	}
@@ -159,6 +162,19 @@ public class CastReceiverService extends Service {
 			}
 		} catch (RuntimeException ignored) {
 			// Some TV firmware does not expose multicast locks.
+		}
+	}
+
+	private void startAirPlayReceiver() {
+		try {
+			Intent intent = new Intent(this, AirPlayReceiverService.class);
+			if (Build.VERSION.SDK_INT >= 26) {
+				startForegroundService(intent);
+			} else {
+				startService(intent);
+			}
+		} catch (RuntimeException exception) {
+			logError("Unable to start AirPlay receiver", exception);
 		}
 	}
 
