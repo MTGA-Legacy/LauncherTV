@@ -32,6 +32,8 @@ tasks.register('checkstyle', Checkstyle) {
     source 'src/main/java'
     include 'org/cosinus/**/*.java'
     exclude '**/gen/**'
+    // The AirPlay protocol is vendored GPLv3 upstream code and keeps its original formatting.
+    exclude '**/airplay/**'
 
     def configProps = ['proj.module.dir': projectDir.absolutePath]
     configProperties configProps
