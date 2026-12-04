@@ -42,4 +42,16 @@ public interface ReceiverListener {
     void onPhoto(byte[] image);
 
     void onPhotoStopped();
+
+    /** A URL based AirPlay video request (POST /play). */
+    void onVideoUrl(String url, double startPosition, boolean relativePosition);
+
+    /** Stops URL based AirPlay video playback (POST /stop). */
+    void onVideoUrlStopped();
+
+    /** Changes URL playback rate; rate 0 is pause and rate 1 is normal playback. */
+    void onVideoUrlRate(float rate);
+
+    /** Seeks URL playback to an absolute position in seconds. */
+    void onVideoUrlScrub(double positionSeconds);
 }

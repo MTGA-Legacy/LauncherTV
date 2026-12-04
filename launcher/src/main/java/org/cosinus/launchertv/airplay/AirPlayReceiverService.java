@@ -32,12 +32,19 @@ import org.cosinus.launchertv.airplay.protocol.MulticastDnsResponder;
 import org.cosinus.launchertv.airplay.protocol.ReceiverConfiguration;
 import org.cosinus.launchertv.airplay.protocol.ReceiverListener;
 import org.cosinus.launchertv.airplay.protocol.ReceiverLog;
+import org.cosinus.launchertv.CastReceiverService;
 
 /**
  * Foreground service that keeps the receiver discoverable, owns the network servers, and routes
  * media to the renderers and the full screen display.
  */
 public final class AirPlayReceiverService extends Service implements ReceiverListener {
+	public static final String ACTION_PLAYER_STATE =
+			"org.cosinus.launchertv.airplay.PLAYER_STATE";
+	public static final String EXTRA_STATE = "state";
+	public static final String EXTRA_AIRPLAY_MODE = "airplay_mode";
+	public static final String EXTRA_START_POSITION = "start_position";
+	public static final String EXTRA_START_POSITION_RELATIVE = "start_position_relative";
 
     private static final String TAG = "AirPlayReceiverService";
     private static final int NOTIFICATION_IDENTIFIER = 1;
@@ -87,6 +94,7 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
     private volatile boolean mirroring;
     private volatile boolean audioPlaying;
     private volatile boolean photoShowing;
+    private volatile boolean videoUrlPlaying;
     private volatile String clientName;
     private volatile Bitmap photo;
 
@@ -186,6 +194,14 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_PLAYER_STATE.equals(intent.getAction())) {
+            String state = intent.getStringExtra(EXTRA_STATE);
+            videoUrlPlaying = "PLAYING".equals(state);
+            if ("STOPPED".equals(state)) {
+                videoUrlPlaying = false;
+            }
+            updateActivityStatus();
+        }
         if (intent != null && ACTION_RESTART.equals(intent.getAction())) {
             worker.post(new Runnable() {
                 @Override
@@ -338,6 +354,8 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
             activity = "Playing audio from " + client;
         } else if (photoShowing) {
             activity = "Showing a photo";
+        } else if (videoUrlPlaying) {
+            activity = "Playing AirPlay video";
         } else if (clientName != null) {
             activity = "Connected to " + client;
         } else {
@@ -415,10 +433,12 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
         clientName = null;
         mirroring = false;
         audioPlaying = false;
+        videoUrlPlaying = false;
         photoShowing = false;
         photo = null;
         videoRenderer.reset();
         audioRenderer.stop();
+        broadcastVideoCommand(CastReceiverService.COMMAND_STOP, 0);
         updateActivityStatus();
         closeDisplayIfIdle();
     }
@@ -509,5 +529,54 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
         photo = null;
         updateActivityStatus();
         closeDisplayIfIdle();
+    }
+
+    @Override
+    public void onVideoUrl(String url, double startPosition, boolean relativePosition) {
+        videoUrlPlaying = true;
+        updateActivityStatus();
+        Intent intent = new Intent(this, org.cosinus.launchertv.CastPlaybackActivity.class)
+                .putExtra(CastReceiverService.EXTRA_URL, url)
+                .putExtra(EXTRA_AIRPLAY_MODE, true)
+                .putExtra(EXTRA_START_POSITION, startPosition)
+                .putExtra(EXTRA_START_POSITION_RELATIVE, relativePosition)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        try {
+            startActivity(intent);
+        } catch (RuntimeException error) {
+            videoUrlPlaying = false;
+            updateActivityStatus();
+            ReceiverLog.e("AirPlayReceiverService", "Unable to open AirPlay URL player", error);
+        }
+    }
+
+    @Override
+    public void onVideoUrlStopped() {
+        videoUrlPlaying = false;
+        broadcastVideoCommand(CastReceiverService.COMMAND_STOP, 0);
+        updateActivityStatus();
+    }
+
+    @Override
+    public void onVideoUrlRate(float rate) {
+        if (rate == 0.0f) {
+            broadcastVideoCommand(CastReceiverService.COMMAND_PAUSE, 0);
+        } else {
+            broadcastVideoCommand(CastReceiverService.COMMAND_PLAY, 0);
+        }
+    }
+
+    @Override
+    public void onVideoUrlScrub(double positionSeconds) {
+        broadcastVideoCommand(CastReceiverService.COMMAND_SEEK,
+                Math.max(0, (long) positionSeconds));
+    }
+
+    private void broadcastVideoCommand(String command, long seekSeconds) {
+        Intent intent = new Intent(CastReceiverService.ACTION_CAST_COMMAND)
+                .setPackage(getPackageName())
+                .putExtra(CastReceiverService.EXTRA_COMMAND, command)
+                .putExtra(CastReceiverService.EXTRA_SEEK_SECONDS, seekSeconds);
+        sendBroadcast(intent);
     }
 }

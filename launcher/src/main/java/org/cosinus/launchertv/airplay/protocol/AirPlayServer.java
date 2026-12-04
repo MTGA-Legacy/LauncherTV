@@ -311,6 +311,15 @@ public final class AirPlayServer {
                 teardown(request);
             } else if (method.equals("POST") && (path.equals("/feedback") || path.equals("/audioMode"))) {
                 // Heartbeat and audio mode hints need only an acknowledgement.
+            } else if (method.equals("POST") && path.equals("/play")) {
+                handleVideoPlay(request);
+            } else if (method.equals("POST") && path.equals("/stop")) {
+                listener.onVideoUrlStopped();
+                listener.onPhotoStopped();
+            } else if (method.equals("POST") && path.equals("/rate")) {
+                handleVideoRate(request);
+            } else if (method.equals("POST") && path.equals("/scrub")) {
+                handleVideoScrub(request);
             } else if (method.equals("POST") && path.equals("/reverse")) {
                 response.status(101, "Switching Protocols");
                 response.header("Upgrade", "PTTH/1.0");
@@ -327,13 +336,87 @@ public final class AirPlayServer {
                 } else if ("displayCached".equals(action)) {
                     response.status(412, "Precondition Failed");
                 }
-            } else if (method.equals("POST") && path.equals("/stop")) {
-                listener.onPhotoStopped();
             } else {
                 ReceiverLog.i(TAG, "Unhandled request " + method + " " + path + " " + request.protocol);
                 response.status(request.protocol.startsWith("RTSP") ? 200 : 404,
                         request.protocol.startsWith("RTSP") ? "OK" : "Not Found");
             }
+        }
+
+        private void handleVideoPlay(ControlMessage request) {
+            String url = null;
+            double startPosition = 0.0;
+            boolean relativePosition = true;
+            String contentType = request.header("Content-Type");
+            if (contentType != null && contentType.contains("apple-binary-plist") && request.body.length > 0) {
+                Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
+                url = stringValue(body.get("Content-Location"), null);
+                if (url == null) {
+                    url = stringValue(body.get("HLS-Content-Location"), null);
+                }
+                Object position = body.get("Start-Position");
+                if (!(position instanceof Number)) {
+                    position = body.get("Start-Position-Seconds");
+                    relativePosition = false;
+                }
+                if (position instanceof Number) {
+                    startPosition = ((Number) position).doubleValue();
+                }
+            } else {
+                String text = new String(request.body, ASCII);
+                url = parameterValue(text, "Content-Location");
+                if (url == null) {
+                    url = request.header("content-location");
+                }
+                String position = parameterValue(text, "Start-Position");
+                if (position == null) {
+                    position = request.header("start-position");
+                }
+                try {
+                    startPosition = position == null ? 0.0 : Double.parseDouble(position);
+                } catch (NumberFormatException ignored) {
+                    startPosition = 0.0;
+                }
+            }
+            if (url != null && url.length() > 0) {
+                listener.onVideoUrl(url, Math.max(0.0, startPosition), relativePosition);
+            } else {
+                ReceiverLog.w(TAG, "AirPlay /play did not contain Content-Location");
+            }
+        }
+
+        private void handleVideoRate(ControlMessage request) {
+            String text = new String(request.body, ASCII);
+            String value = parameterValue(text, "rate");
+            try {
+                listener.onVideoUrlRate(Float.parseFloat(value));
+            } catch (Exception ignored) {
+                ReceiverLog.w(TAG, "Bad AirPlay rate parameter: " + text);
+            }
+        }
+
+        private void handleVideoScrub(ControlMessage request) {
+            String text = new String(request.body, ASCII);
+            String value = parameterValue(text, "timestamp");
+            if (value == null) {
+                value = parameterValue(text, "position");
+            }
+            try {
+                listener.onVideoUrlScrub(Double.parseDouble(value));
+            } catch (Exception ignored) {
+                ReceiverLog.w(TAG, "Bad AirPlay scrub parameter: " + text);
+            }
+        }
+
+        private String parameterValue(String text, String name) {
+            String[] lines = text.split("\\r?\\n");
+            for (String line : lines) {
+                int colon = line.indexOf(':');
+                if (colon > 0 && name.equalsIgnoreCase(line.substring(0, colon).trim())) {
+                    return line.substring(colon + 1).trim();
+                }
+            }
+            return null;
         }
 
         private Map<String, Object> info(ControlMessage request) {

@@ -22,11 +22,16 @@ import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.widget.VideoView;
 
+import org.cosinus.launchertv.airplay.AirPlayReceiverService;
+
 /** Full-screen API 19 player used by the background cast receiver. */
 public class CastPlaybackActivity extends Activity {
 	private VideoView videoView;
 	private boolean receiverRegistered;
 	private String currentUrl;
+	private boolean airPlayMode;
+	private double startPosition;
+	private boolean relativeStartPosition;
 
 	private final BroadcastReceiver commandReceiver = new BroadcastReceiver() {
 		@Override
@@ -54,6 +59,12 @@ public class CastPlaybackActivity extends Activity {
 		videoView.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
 			@Override
 			public void onPrepared(MediaPlayer mediaPlayer) {
+				if (airPlayMode && startPosition > 0) {
+					long positionMs = relativeStartPosition
+							? (long) (videoView.getDuration() * startPosition)
+							: (long) (startPosition * 1000.0);
+					videoView.seekTo((int) Math.max(0, positionMs));
+				}
 				videoView.start();
 				sendPlayerState("PLAYING");
 			}
@@ -129,6 +140,10 @@ public class CastPlaybackActivity extends Activity {
 
 	private void openUrl(Intent intent) {
 		String url = intent == null ? null : intent.getStringExtra(CastReceiverService.EXTRA_URL);
+		airPlayMode = intent != null && intent.getBooleanExtra(AirPlayReceiverService.EXTRA_AIRPLAY_MODE, false);
+		startPosition = intent == null ? 0 : intent.getDoubleExtra(AirPlayReceiverService.EXTRA_START_POSITION, 0);
+		relativeStartPosition = intent != null
+				&& intent.getBooleanExtra(AirPlayReceiverService.EXTRA_START_POSITION_RELATIVE, true);
 		if (url == null || url.length() == 0) {
 			return;
 		}
@@ -166,6 +181,13 @@ public class CastPlaybackActivity extends Activity {
 	}
 
 	private void sendPlayerState(String state) {
+		if (airPlayMode) {
+			Intent intent = new Intent(this, AirPlayReceiverService.class)
+					.setAction(AirPlayReceiverService.ACTION_PLAYER_STATE)
+					.putExtra(AirPlayReceiverService.EXTRA_STATE, state);
+			startService(intent);
+			return;
+		}
 		Intent intent = new Intent(this, CastReceiverService.class)
 				.setAction(CastReceiverService.ACTION_PLAYER_STATE)
 				.putExtra(CastReceiverService.EXTRA_STATE, state)

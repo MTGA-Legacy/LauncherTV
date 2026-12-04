@@ -20,4 +20,7 @@ Android API 19 可用的 Java `Service`、`ServerSocket` 和 `MediaPlayer` 实�
 
 当前实现覆盖 `SetAVTransportURI`、`Play`、`Pause`、`Stop`、`Seek`、传输状态、播放位置和基础音量命令。播放地址交给电视系统 `MediaPlayer`，因此实际支持的协议、HLS 编码和 DRM 能力仍取决于电视固件；这些边界需要通过 GitHub Actions 生成 APK 后在目标电视上验证。
 
+AirPlay URL 视频使用同一个 `CastPlaybackActivity` 播放器，支持 `POST /play` 的
+`Content-Location` 和 `Start-Position`，并处理 `/rate`、`/scrub`、`/stop` 控制。
+
 该服务不实现 Miracast，也不修改系统投屏应用。卸载 MTGA LauncherTV 会同时移除其投屏服务。

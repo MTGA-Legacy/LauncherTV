@@ -9,6 +9,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 的纯 Java 协议实现，移植到 API 19，并接入现有的后台 `CastReceiverService` 生命周期。支持：
 
 - iPhone、iPad 和 Mac 的 AirPlay 1 屏幕镜像（H.264）；
+- AirPlay `/play` 视频 URL 接收（MP4、设备支持的 HLS/HTTP 流）；
 - AAC-ELD、AAC-LC、ALAC、PCM 音频；
 - AirPlay 图片；
 - Legacy Pairing、FairPlay SAP v1 和 AirPlay timing；
@@ -23,6 +24,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 ## 限制
 
 - 这是 AirPlay 1 接收端，不是 AirPlay 2；
+- URL 视频播放依赖电视系统 `MediaPlayer` 的格式、网络和 DRM 能力；
 - FairPlay DRM 内容（例如 Netflix、Apple TV+）不能保证工作；
 - Miracast、Chromecast 和乐播私有协议不属于此实现；
 - 实际视频编码和 HLS/音频能力仍取决于电视固件的解码器。
