@@ -20,6 +20,17 @@ Android API 19 可用的 Java `Service`、`ServerSocket` 和 `MediaPlayer` 实�
 
 当前实现覆盖 `SetAVTransportURI`、`Play`、`Pause`、`Stop`、`Seek`、传输状态、播放位置和基础音量命令。播放地址交给电视系统 `MediaPlayer`，因此实际支持的协议、HLS 编码和 DRM 能力仍取决于电视固件；这些边界需要通过 GitHub Actions 生成 APK 后在目标电视上验证。
 
+### DLNA GENA 状态事件
+
+`/events` 支持 `SUBSCRIBE`、续订和 `UNSUBSCRIBE`。订阅成功后会向控制端的 `CALLBACK`
+地址发送 `NOTIFY`，同步 `TransportState`、当前 URI、播放位置、时长和音量。订阅超时会自动清理。
+
+### DIAL 应用发现
+
+SSDP 同时响应 `urn:dial-multiscreen-org:service:dial:1`，并提供 `/dial/device.xml`、
+`/apps/MTGALauncherTV`。DIAL 客户端可以查询状态、POST 启动桌面或 DELETE 停止应用；它只负责
+发现和启动入口，媒体传输仍使用 DLNA 或 AirPlay。
+
 AirPlay URL 视频使用同一个 `CastPlaybackActivity` 播放器，支持 `POST /play` 的
 `Content-Location` 和 `Start-Position`，并处理 `/rate`、`/scrub`、`/stop` 控制。
 

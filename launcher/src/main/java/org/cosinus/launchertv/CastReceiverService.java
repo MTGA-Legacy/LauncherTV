@@ -39,9 +39,15 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.Charset;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -69,6 +75,8 @@ public class CastReceiverService extends Service {
 	private static final int SSDP_PORT = 1900;
 	private static final String SSDP_GROUP = "239.255.255.250";
 	private static final String DEVICE_UUID = "uuid:mtga-launchertv-6d5b5f7d-8b34-4f54-9b42-19c8b1f4c1a9";
+	private static final String DIAL_SERVICE = "urn:dial-multiscreen-org:service:dial:1";
+	private static final String DIAL_APP_NAME = "MTGALauncherTV";
 	private static final String FRIENDLY_NAME = "MTGA LauncherTV Cast";
 	private static final String NOTIFICATION_CHANNEL = "cast_service";
 	private static final int NOTIFICATION_ID = 1984;
@@ -86,6 +94,8 @@ public class CastReceiverService extends Service {
 	private long durationMs;
 	private long positionAnchorMs;
 	private int volume = 50;
+	private final List<EventSubscription> eventSubscriptions = new ArrayList<EventSubscription>();
+	private volatile boolean dialAppRunning;
 
 	@Override
 	public void onCreate() {
@@ -255,13 +265,16 @@ public class CastReceiverService extends Service {
 			searchTarget = "ssdp:all";
 		}
 		String lower = searchTarget.toLowerCase(Locale.US);
+		boolean dial = DIAL_SERVICE.equalsIgnoreCase(searchTarget);
 		if (!"ssdp:all".equals(lower)
 				&& !"upnp:rootdevice".equals(lower)
 				&& !DEVICE_UUID.equalsIgnoreCase(searchTarget)
-				&& !lower.contains("mediarenderer")) {
+				&& !lower.contains("mediarenderer") && !dial) {
 			return;
 		}
-		String location = "http://" + localAddress() + ":" + HTTP_PORT + "/device.xml";
+		String address = localAddress();
+		String location = "http://" + address + ":" + HTTP_PORT
+				+ (dial ? "/dial/device.xml" : "/device.xml");
 		String usn = DEVICE_UUID + "::" + searchTarget;
 		if (DEVICE_UUID.equalsIgnoreCase(searchTarget)) {
 			usn = DEVICE_UUID;
@@ -276,6 +289,7 @@ public class CastReceiverService extends Service {
 				+ "LOCATION: " + location + "\r\n"
 				+ "SERVER: MTGA-LauncherTV/1.0 UPnP/1.0\r\n"
 				+ "ST: " + searchTarget + "\r\n"
+				+ (dial ? "Application-URL: http://" + address + ":" + HTTP_PORT + "/apps/\r\n" : "")
 				+ "USN: " + usn + "\r\n\r\n";
 		byte[] bytes = response.getBytes(Charset.forName("US-ASCII"));
 		DatagramPacket reply = new DatagramPacket(bytes, bytes.length,
@@ -284,6 +298,12 @@ public class CastReceiverService extends Service {
 	}
 
 	private String handleGet(String path) {
+		if ("/dial/device.xml".equals(path)) {
+			return dialDeviceDescription();
+		}
+		if (("/apps/" + DIAL_APP_NAME).equals(path)) {
+			return dialApplicationStatus();
+		}
 		if ("/device.xml".equals(path)) {
 			return deviceDescription();
 		}
@@ -297,6 +317,45 @@ public class CastReceiverService extends Service {
 			return scpd("RenderingControl");
 		}
 		return null;
+	}
+
+	private String handleDial(String method, String path) {
+		if (!("/apps/" + DIAL_APP_NAME).equals(path)) {
+			return null;
+		}
+		if ("POST".equalsIgnoreCase(method)) {
+			dialAppRunning = true;
+			try {
+				Intent intent = new Intent(this, Launcher.class)
+						.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+				startActivity(intent);
+			} catch (RuntimeException exception) {
+				logError("Unable to open DIAL launcher", exception);
+			}
+			return dialApplicationStatus();
+		}
+		if ("DELETE".equalsIgnoreCase(method)) {
+			dialAppRunning = false;
+			broadcastCommand(COMMAND_STOP, 0);
+			return "";
+		}
+		return null;
+	}
+
+	private String dialDeviceDescription() {
+		return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				+ "<root xmlns=\"urn:dial-multiscreen-org:schemas:dial\"><device>"
+				+ "<friendlyName>" + FRIENDLY_NAME + "</friendlyName>"
+				+ "<manufacturer>MTGA-Legacy</manufacturer><modelName>LauncherTV</modelName>"
+				+ "<UDN>" + DEVICE_UUID + "</UDN></device></root>";
+	}
+
+	private String dialApplicationStatus() {
+		String state = dialAppRunning ? "running" : "stopped";
+		return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				+ "<service xmlns=\"urn:dial-multiscreen-org:schemas:dial\">"
+				+ "<name>" + DIAL_APP_NAME + "</name><state>" + state + "</state>"
+				+ "<link rel=\"run\" href=\"/apps/" + DIAL_APP_NAME + "\"/></service>";
 	}
 
 	private String handleSoap(String path, String soapAction, String body) {
@@ -329,6 +388,7 @@ public class CastReceiverService extends Service {
 				positionAnchorMs = System.currentTimeMillis();
 				transportState = "STOPPED";
 			}
+			notifyEventChange();
 			return;
 		}
 		if ("Play".equals(action)) {
@@ -338,16 +398,19 @@ public class CastReceiverService extends Service {
 			}
 			broadcastCommand(COMMAND_PLAY, 0);
 			startPlaybackActivity();
+			notifyEventChange();
 			return;
 		}
 		if ("Pause".equals(action)) {
 			setTransportState("PAUSED");
 			broadcastCommand(COMMAND_PAUSE, 0);
+			notifyEventChange();
 			return;
 		}
 		if ("Stop".equals(action)) {
 			setTransportState("STOPPED");
 			broadcastCommand(COMMAND_STOP, 0);
+			notifyEventChange();
 			return;
 		}
 		if ("Seek".equals(action)) {
@@ -357,6 +420,7 @@ public class CastReceiverService extends Service {
 				positionAnchorMs = System.currentTimeMillis();
 			}
 			broadcastCommand(COMMAND_SEEK, target / 1000);
+			notifyEventChange();
 		}
 	}
 
@@ -367,6 +431,7 @@ public class CastReceiverService extends Service {
 			} catch (NumberFormatException ignored) {
 				// Keep the last valid volume.
 			}
+			notifyEventChange();
 			return "";
 		}
 		if ("GetVolume".equals(action)) {
@@ -420,6 +485,7 @@ public class CastReceiverService extends Service {
 			durationMs = intent.getLongExtra(EXTRA_DURATION_MS, durationMs);
 			positionAnchorMs = System.currentTimeMillis();
 		}
+		notifyEventChange();
 	}
 
 	private void setTransportState(String state) {
@@ -431,6 +497,168 @@ public class CastReceiverService extends Service {
 				positionMs = 0;
 			}
 		}
+	}
+
+	private HttpResponse handleSubscribe(String path, Map<String, String> headers) {
+		if (!path.endsWith("/events")) {
+			return HttpResponse.notFound();
+		}
+		String sid = headers.get("sid");
+		String callback = headers.get("callback");
+		String timeout = headers.get("timeout");
+		long expiration = System.currentTimeMillis() + parseTimeout(timeout);
+		EventSubscription subscription = null;
+		synchronized (stateLock) {
+			if (sid != null && sid.length() > 0) {
+				for (EventSubscription item : eventSubscriptions) {
+					if (sid.equals(item.sid)) {
+						subscription = item;
+						break;
+					}
+				}
+				if (subscription == null) {
+					return HttpResponse.error(412, "Precondition Failed");
+				}
+				subscription.expiresAt = expiration;
+			} else {
+				if (callback == null || callback.length() == 0) {
+					return HttpResponse.error(400, "Bad Request");
+				}
+				subscription = EventSubscription.create(callback, expiration);
+				eventSubscriptions.add(subscription);
+			}
+		}
+		final EventSubscription initial = subscription;
+		new Thread(new Runnable() {
+			@Override
+			public void run() {
+				sendEvent(initial);
+			}
+		}, "mtga-gena-initial").start();
+		return HttpResponse.empty(200, "OK")
+				.header("SID", subscription.sid)
+				.header("TIMEOUT", "Second-" + ((subscription.expiresAt - System.currentTimeMillis()) / 1000));
+	}
+
+	private HttpResponse handleUnsubscribe(Map<String, String> headers) {
+		String sid = headers.get("sid");
+		if (sid == null || sid.length() == 0) {
+			return HttpResponse.error(400, "Bad Request");
+		}
+		synchronized (stateLock) {
+			Iterator<EventSubscription> iterator = eventSubscriptions.iterator();
+			while (iterator.hasNext()) {
+				if (sid.equals(iterator.next().sid)) {
+					iterator.remove();
+					return HttpResponse.empty(200, "OK");
+				}
+			}
+		}
+		return HttpResponse.error(412, "Precondition Failed");
+	}
+
+	private long parseTimeout(String value) {
+		if (value == null || value.length() == 0 || value.toUpperCase(Locale.US).contains("INFINITE")) {
+			return 1800 * 1000L;
+		}
+		Matcher matcher = Pattern.compile("(\\d+)").matcher(value);
+		if (matcher.find()) {
+			try {
+				long seconds = Long.parseLong(matcher.group(1));
+				return Math.max(60, Math.min(86400, seconds)) * 1000L;
+			} catch (NumberFormatException ignored) {
+				// Use the standard default below.
+			}
+		}
+		return 1800 * 1000L;
+	}
+
+	private void notifyEventChange() {
+		final List<EventSubscription> snapshot = new ArrayList<EventSubscription>();
+		long now = System.currentTimeMillis();
+		synchronized (stateLock) {
+			Iterator<EventSubscription> iterator = eventSubscriptions.iterator();
+			while (iterator.hasNext()) {
+				EventSubscription subscription = iterator.next();
+				if (subscription.expiresAt <= now) {
+					iterator.remove();
+				} else {
+					snapshot.add(subscription);
+				}
+			}
+		}
+		for (final EventSubscription subscription : snapshot) {
+			new Thread(new Runnable() {
+				@Override
+				public void run() {
+					sendEvent(subscription);
+				}
+			}, "mtga-gena-notify").start();
+		}
+	}
+
+	private void sendEvent(EventSubscription subscription) {
+		if (subscription == null || subscription.expiresAt <= System.currentTimeMillis()) {
+			return;
+		}
+		String state;
+		long position;
+		long duration;
+		String uri;
+		int currentVolume;
+		synchronized (stateLock) {
+			state = transportState;
+			position = getPositionMsLocked();
+			duration = durationMs;
+			uri = currentUri;
+			currentVolume = volume;
+		}
+		String event = "<Event xmlns=\"urn:schemas-upnp-org:metadata-1-0/AVT/\">"
+				+ "<InstanceID val=\"0\" TransportState=\"" + escapeXml(state)
+				+ "\" CurrentTrackURI=\"" + escapeXml(uri) + "\""
+				+ " RelativeTimePosition=\"" + formatTime(position) + "\""
+				+ " TrackDuration=\"" + formatTime(duration) + "\"/></Event>";
+		String body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+				+ "<e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\">"
+				+ "<e:property><LastChange xmlns=\"urn:schemas-upnp-org:metadata-1-0/AVT/\">"
+				+ escapeXml(event) + "</LastChange></e:property>"
+				+ "<e:property><Volume xmlns=\"urn:schemas-upnp-org:metadata-1-0/RCS/\""
+				+ " channel=\"Master\" val=\"" + currentVolume + "\"/></e:property></e:propertyset>";
+		Socket socket = new Socket();
+		try {
+			socket.connect(new InetSocketAddress(subscription.host, subscription.port), 1500);
+			BufferedOutputStream output = new BufferedOutputStream(socket.getOutputStream());
+			byte[] bytes = body.getBytes(UTF8);
+			String request = "NOTIFY " + subscription.path + " HTTP/1.1\r\n"
+					+ "HOST: " + subscription.host + ":" + subscription.port + "\r\n"
+					+ "CONTENT-TYPE: text/xml; charset=\"utf-8\"\r\n"
+					+ "CONTENT-LENGTH: " + bytes.length + "\r\n"
+					+ "NT: upnp:event\r\nNTS: upnp:propchange\r\n";
+			int sequence;
+			synchronized (subscription) {
+				sequence = subscription.sequence++;
+			}
+			request += "SID: " + subscription.sid + "\r\nSEQ: " + sequence + "\r\n\r\n";
+			output.write(request.getBytes(Charset.forName("US-ASCII")));
+			output.write(bytes);
+			output.flush();
+		} catch (IOException exception) {
+			android.util.Log.w("MTGA-Cast", "GENA callback failed: " + subscription.host, exception);
+		} finally {
+			try {
+				socket.close();
+			} catch (IOException ignored) {
+				// Callback socket is already closed.
+			}
+		}
+	}
+
+	private static String escapeXml(String value) {
+		if (value == null) {
+			return "";
+		}
+		return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+				.replace("\"", "&quot;").replace("'", "&apos;");
 	}
 
 	private long getPositionMsLocked() {
@@ -483,8 +711,12 @@ public class CastReceiverService extends Service {
 		return "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
 				+ "<scpd xmlns=\"urn:schemas-upnp-org:service-1-0\"><specVersion><major>1</major>"
 				+ "<minor>0</minor></specVersion><actionList>" + actions + "</actionList>"
-				+ "<serviceStateTable><stateVariable sendEvents=\"no\" multicast="
-				+ "\"no\"><name>A_ARG_TYPE_InstanceID</name><dataType>ui4</dataType></stateVariable>"
+				+ "<serviceStateTable><stateVariable sendEvents=\"no\" multicast=\"no\">"
+				+ "<name>A_ARG_TYPE_InstanceID</name><dataType>ui4</dataType></stateVariable>"
+				+ "<stateVariable sendEvents=\"yes\"><name>LastChange</name>"
+				+ "<dataType>string</dataType></stateVariable>"
+				+ "<stateVariable sendEvents=\"yes\"><name>Volume</name>"
+				+ "<dataType>ui2</dataType></stateVariable>"
 				+ "</serviceStateTable></scpd>";
 	}
 
@@ -615,6 +847,74 @@ public class CastReceiverService extends Service {
 		android.util.Log.e("MTGA-Cast", message, exception);
 	}
 
+	private static final class EventSubscription {
+		private final String sid;
+		private final String host;
+		private final int port;
+		private final String path;
+		private long expiresAt;
+		private int sequence;
+
+		private EventSubscription(String sid, String host, int port, String path, long expiresAt) {
+			this.sid = sid;
+			this.host = host;
+			this.port = port;
+			this.path = path;
+			this.expiresAt = expiresAt;
+		}
+
+		private static EventSubscription create(String callback, long expiresAt) {
+			String value = callback.trim();
+			if (value.startsWith("<") && value.endsWith(">")) {
+				value = value.substring(1, value.length() - 1);
+			}
+			try {
+				java.net.URL url = new java.net.URL(value);
+				int port = url.getPort() > 0 ? url.getPort() : 80;
+				String path = url.getFile();
+				if (path == null || path.length() == 0) {
+					path = "/";
+				}
+				return new EventSubscription("uuid:" + UUID.randomUUID().toString(),
+						url.getHost(), port, path, expiresAt);
+			} catch (Exception exception) {
+				throw new IllegalArgumentException("Invalid GENA callback", exception);
+			}
+		}
+	}
+
+	private static final class HttpResponse {
+		private final int code;
+		private final String reason;
+		private final String body;
+		private final String contentType;
+		private final Map<String, String> headers = new HashMap<String, String>();
+
+		private HttpResponse(int code, String reason, String body, String contentType) {
+			this.code = code;
+			this.reason = reason;
+			this.body = body;
+			this.contentType = contentType;
+		}
+
+		private static HttpResponse empty(int code, String reason) {
+			return new HttpResponse(code, reason, "", "text/plain; charset=\"utf-8\"");
+		}
+
+		private static HttpResponse error(int code, String reason) {
+			return empty(code, reason);
+		}
+
+		private static HttpResponse notFound() {
+			return error(404, "Not Found");
+		}
+
+		private HttpResponse header(String name, String value) {
+			headers.put(name, value);
+			return this;
+		}
+	}
+
 	private final class HttpRequest extends Thread {
 		private final Socket socket;
 
@@ -635,8 +935,14 @@ public class CastReceiverService extends Service {
 				String path = requestParts.length > 1 ? requestParts[1] : "/";
 				String soapAction = "";
 				int length = 0;
+				Map<String, String> headers = new HashMap<String, String>();
 				String header;
 				while ((header = readLine(input)).length() > 0) {
+					int colon = header.indexOf(':');
+					if (colon > 0) {
+						headers.put(header.substring(0, colon).trim().toLowerCase(Locale.US),
+								header.substring(colon + 1).trim());
+					}
 					if (header.toLowerCase(Locale.US).startsWith("content-length:")) {
 						try {
 							length = Integer.parseInt(header.substring(header.indexOf(':') + 1).trim());
@@ -649,13 +955,36 @@ public class CastReceiverService extends Service {
 					}
 				}
 				String body = length > 0 ? readBody(input, length) : "";
-				String response = "GET".equalsIgnoreCase(method)
-						? handleGet(path) : handleSoap(path, soapAction, body);
-				if (response == null) {
-					writeResponse(404, "Not Found", "");
+				HttpResponse response;
+				if ("SUBSCRIBE".equalsIgnoreCase(method)) {
+					try {
+						response = handleSubscribe(path, headers);
+					} catch (IllegalArgumentException exception) {
+						response = HttpResponse.error(400, "Bad Request");
+					}
+				} else if ("UNSUBSCRIBE".equalsIgnoreCase(method)) {
+					response = handleUnsubscribe(headers);
+				} else if (path.startsWith("/apps/" + DIAL_APP_NAME)) {
+					String dialBody = handleDial(method, path);
+					response = dialBody == null ? HttpResponse.notFound()
+							: new HttpResponse("POST".equalsIgnoreCase(method) ? 201 : 200,
+								"POST".equalsIgnoreCase(method) ? "Created" : "OK", dialBody,
+								"application/xml; charset=\"utf-8\"");
+					if ("POST".equalsIgnoreCase(method)) {
+						response.header("Location", "http://" + localAddress() + ":" + HTTP_PORT
+							+ "/apps/" + DIAL_APP_NAME);
+					}
+				} else if ("GET".equalsIgnoreCase(method)) {
+					String result = handleGet(path);
+					response = result == null ? HttpResponse.notFound()
+							: new HttpResponse(200, "OK", result, "text/xml; charset=\"utf-8\"");
+				} else if ("POST".equalsIgnoreCase(method) || "SOAPAction".equalsIgnoreCase(method)) {
+					response = new HttpResponse(200, "OK", handleSoap(path, soapAction, body),
+							"text/xml; charset=\"utf-8\"");
 				} else {
-					writeResponse(200, "OK", response);
+					response = HttpResponse.error(405, "Method Not Allowed");
 				}
+				writeResponse(response);
 			} catch (Exception exception) {
 				logError("HTTP request failed", exception);
 			} finally {
@@ -667,13 +996,18 @@ public class CastReceiverService extends Service {
 			}
 		}
 
-		private void writeResponse(int code, String reason, String body) throws IOException {
-			byte[] bytes = body.getBytes(UTF8);
+		private void writeResponse(HttpResponse response) throws IOException {
+			byte[] bytes = response.body.getBytes(UTF8);
 			BufferedOutputStream output = new BufferedOutputStream(socket.getOutputStream());
-			String headers = "HTTP/1.1 " + code + " " + reason + "\r\n"
-					+ "Content-Type: text/xml; charset=\"utf-8\"\r\n"
-					+ "Content-Length: " + bytes.length + "\r\nConnection: close\r\n\r\n";
-			output.write(headers.getBytes(Charset.forName("US-ASCII")));
+			StringBuilder headers = new StringBuilder("HTTP/1.1 ")
+					.append(response.code).append(' ').append(response.reason).append("\r\n")
+					.append("Content-Type: ").append(response.contentType).append("\r\n")
+					.append("Content-Length: ").append(bytes.length).append("\r\n");
+			for (Map.Entry<String, String> entry : response.headers.entrySet()) {
+				headers.append(entry.getKey()).append(": ").append(entry.getValue()).append("\r\n");
+			}
+			headers.append("Connection: close\r\n\r\n");
+			output.write(headers.toString().getBytes(Charset.forName("US-ASCII")));
 			output.write(bytes);
 			output.flush();
 		}
