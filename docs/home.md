@@ -9,7 +9,7 @@ remain accessible so you can unlock them. This setting does not require a PIN.
 
 ## Default launcher
 
-Open **Preferences > Default home app**, select Simple TV Launcher in Android's
+Open **Preferences > Default home app**, select MTGA LauncherTV in Android's
 settings and confirm if requested. On older Android versions, press Home and
 choose **Always** when the launcher chooser appears. If another launcher is
 already selected, clear its default association in Android's application settings.
@@ -23,7 +23,7 @@ With icons unlocked, select an empty tile or long press an occupied tile to
 choose an application. Other launchers also appear in the picker: pin the TV
 manufacturer's launcher to keep a route back to its home screen.
 
-To add a shortcut on Android 8 or later, make Simple TV Launcher the default
+To add a shortcut on Android 8 or later, make MTGA LauncherTV the default
 home, then use the publishing application's pin-to-home action. Confirm the
 shortcut in LauncherTV. On older versions, legacy requests are confirmed when
 you return home. An empty tile is required; saved shortcuts remain available

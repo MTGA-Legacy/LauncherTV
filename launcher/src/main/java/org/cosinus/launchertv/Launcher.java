@@ -17,6 +17,7 @@
 
 package org.cosinus.launchertv;
 
+import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
 import android.support.v4.app.FragmentActivity;
@@ -37,6 +38,7 @@ public class Launcher extends FragmentActivity {
 
 		setFullScreen();
 		setContentView(R.layout.activity_launcher);
+		startService(new Intent(this, CastReceiverService.class));
 		mHomeImage = new HomeImage((ImageView) findViewById(R.id.home_image));
 		setWallpaper();
 
@@ -50,6 +52,7 @@ public class Launcher extends FragmentActivity {
 	@Override
 	protected void onResume() {
 		super.onResume();
+		startService(new Intent(this, CastReceiverService.class));
 		setFullScreen();
 		setWallpaper();
 	}

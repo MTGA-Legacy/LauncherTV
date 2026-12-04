@@ -1,0 +1,690 @@
+/*
+ * Simple TV Launcher
+ * Copyright 2017 Alexandre Del Bigio
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ */
+
+package org.cosinus.launchertv;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.IBinder;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.DatagramPacket;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.MulticastSocket;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.Charset;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Enumeration;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** UPnP/DLNA MediaRenderer kept alive independently from the launcher UI. */
+public class CastReceiverService extends Service {
+	public static final String ACTION_CAST_COMMAND =
+			"com.mtgalegacy.launchertv.action.CAST_COMMAND";
+	public static final String ACTION_PLAYER_STATE =
+			"com.mtgalegacy.launchertv.action.PLAYER_STATE";
+	public static final String EXTRA_COMMAND = "command";
+	public static final String EXTRA_URL = "url";
+	public static final String EXTRA_SEEK_SECONDS = "seek_seconds";
+	public static final String EXTRA_STATE = "state";
+	public static final String EXTRA_POSITION_MS = "position_ms";
+	public static final String EXTRA_DURATION_MS = "duration_ms";
+
+	public static final String COMMAND_PLAY = "play";
+	public static final String COMMAND_PAUSE = "pause";
+	public static final String COMMAND_STOP = "stop";
+	public static final String COMMAND_SEEK = "seek";
+
+	private static final int HTTP_PORT = 8765;
+	private static final int SSDP_PORT = 1900;
+	private static final String SSDP_GROUP = "239.255.255.250";
+	private static final String DEVICE_UUID = "uuid:mtga-launchertv-6d5b5f7d-8b34-4f54-9b42-19c8b1f4c1a9";
+	private static final String FRIENDLY_NAME = "MTGA LauncherTV Cast";
+	private static final String NOTIFICATION_CHANNEL = "cast_service";
+	private static final int NOTIFICATION_ID = 1984;
+	private static final Charset UTF8 = Charset.forName("UTF-8");
+
+	private final Object stateLock = new Object();
+	private volatile boolean running;
+	private ServerSocket serverSocket;
+	private Thread serverThread;
+	private Thread ssdpThread;
+	private WifiManager.MulticastLock multicastLock;
+	private String currentUri = "";
+	private String transportState = "STOPPED";
+	private long positionMs;
+	private long durationMs;
+	private long positionAnchorMs;
+	private int volume = 50;
+
+	@Override
+	public void onCreate() {
+		super.onCreate();
+		startForegroundCompat();
+		acquireMulticastLock();
+		startServers();
+	}
+
+	@Override
+	public int onStartCommand(Intent intent, int flags, int startId) {
+		if (intent != null && ACTION_PLAYER_STATE.equals(intent.getAction())) {
+			updatePlayerState(intent);
+		}
+		return START_STICKY;
+	}
+
+	@Override
+	public void onDestroy() {
+		running = false;
+		if (serverSocket != null) {
+			try {
+				serverSocket.close();
+			} catch (IOException ignored) {
+				// The server is already stopping.
+			}
+		}
+		if (multicastLock != null && multicastLock.isHeld()) {
+			multicastLock.release();
+		}
+		super.onDestroy();
+	}
+
+	@Override
+	public IBinder onBind(Intent intent) {
+		return null;
+	}
+
+	private void startForegroundCompat() {
+		if (Build.VERSION.SDK_INT >= 26) {
+			NotificationChannel channel = new NotificationChannel(
+					NOTIFICATION_CHANNEL, FRIENDLY_NAME, NotificationManager.IMPORTANCE_LOW);
+			NotificationManager manager = (NotificationManager) getSystemService(
+					Context.NOTIFICATION_SERVICE);
+			if (manager != null) {
+				manager.createNotificationChannel(channel);
+			}
+		}
+		Intent launcherIntent = new Intent(this, Launcher.class);
+		int pendingIntentFlags = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
+		PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, launcherIntent,
+				pendingIntentFlags);
+		Notification.Builder builder = new Notification.Builder(this)
+				.setSmallIcon(android.R.drawable.ic_media_play)
+				.setContentTitle(FRIENDLY_NAME)
+				.setContentText("投屏服务正在后台运行")
+				.setOngoing(true)
+				.setContentIntent(pendingIntent);
+		if (Build.VERSION.SDK_INT >= 26) {
+			builder.setChannelId(NOTIFICATION_CHANNEL);
+		}
+		startForeground(NOTIFICATION_ID, builder.build());
+	}
+
+	private void acquireMulticastLock() {
+		try {
+			WifiManager manager = (WifiManager) getApplicationContext().getSystemService(
+					Context.WIFI_SERVICE);
+			if (manager != null) {
+				multicastLock = manager.createMulticastLock("mtga-launchertv-ssdp");
+				multicastLock.setReferenceCounted(false);
+				multicastLock.acquire();
+			}
+		} catch (RuntimeException ignored) {
+			// Some TV firmware does not expose multicast locks.
+		}
+	}
+
+	private void startServers() {
+		running = true;
+		serverThread = new Thread(new Runnable() {
+			@Override
+			public void run() {
+				runHttpServer();
+			}
+		}, "mtga-cast-http");
+		serverThread.start();
+		ssdpThread = new Thread(new Runnable() {
+			@Override
+			public void run() {
+				runSsdpServer();
+			}
+		}, "mtga-cast-ssdp");
+		ssdpThread.start();
+	}
+
+	private void runHttpServer() {
+		try {
+			serverSocket = new ServerSocket(HTTP_PORT);
+			serverSocket.setReuseAddress(true);
+			while (running) {
+				try {
+					new HttpRequest(serverSocket.accept()).start();
+				} catch (IOException exception) {
+					if (running) {
+						logError("HTTP accept failed", exception);
+					}
+				}
+			}
+		} catch (IOException exception) {
+			logError("HTTP server failed", exception);
+		}
+	}
+
+	private void runSsdpServer() {
+		MulticastSocket socket = null;
+		try {
+			InetAddress group = InetAddress.getByName(SSDP_GROUP);
+			socket = new MulticastSocket(SSDP_PORT);
+			socket.setReuseAddress(true);
+			socket.setSoTimeout(1000);
+			socket.joinGroup(group);
+			byte[] buffer = new byte[4096];
+			while (running) {
+				try {
+					DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+					socket.receive(packet);
+					String request = new String(packet.getData(), packet.getOffset(),
+							packet.getLength(), Charset.forName("US-ASCII"));
+					if (request.toUpperCase(Locale.US).startsWith("M-SEARCH")) {
+						sendSearchResponse(socket, packet, request);
+					}
+				} catch (SocketTimeoutException ignored) {
+					// Check the running flag once per second.
+				}
+			}
+		} catch (IOException exception) {
+			if (running) {
+				logError("SSDP server failed", exception);
+			}
+		} finally {
+			if (socket != null) {
+				socket.close();
+			}
+		}
+	}
+
+	private void sendSearchResponse(MulticastSocket socket, DatagramPacket request, String text)
+			throws IOException {
+		String searchTarget = headerValue(text, "ST");
+		if (searchTarget.length() == 0) {
+			searchTarget = "ssdp:all";
+		}
+		String lower = searchTarget.toLowerCase(Locale.US);
+		if (!"ssdp:all".equals(lower)
+				&& !"upnp:rootdevice".equals(lower)
+				&& !DEVICE_UUID.equalsIgnoreCase(searchTarget)
+				&& !lower.contains("mediarenderer")) {
+			return;
+		}
+		String location = "http://" + localAddress() + ":" + HTTP_PORT + "/device.xml";
+		String usn = DEVICE_UUID + "::" + searchTarget;
+		if (DEVICE_UUID.equalsIgnoreCase(searchTarget)) {
+			usn = DEVICE_UUID;
+		} else if ("ssdp:all".equals(lower)) {
+			usn = DEVICE_UUID + "::upnp:rootdevice";
+		}
+		String response = "HTTP/1.1 200 OK\r\n"
+				+ "CACHE-CONTROL: max-age=1800\r\n"
+				+ "DATE: " + new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US)
+				.format(new Date()) + "\r\n"
+				+ "EXT:\r\n"
+				+ "LOCATION: " + location + "\r\n"
+				+ "SERVER: MTGA-LauncherTV/1.0 UPnP/1.0\r\n"
+				+ "ST: " + searchTarget + "\r\n"
+				+ "USN: " + usn + "\r\n\r\n";
+		byte[] bytes = response.getBytes(Charset.forName("US-ASCII"));
+		DatagramPacket reply = new DatagramPacket(bytes, bytes.length,
+				request.getAddress(), request.getPort());
+		socket.send(reply);
+	}
+
+	private String handleGet(String path) {
+		if ("/device.xml".equals(path)) {
+			return deviceDescription();
+		}
+		if ("/AVTransport.xml".equals(path)) {
+			return scpd("AVTransport");
+		}
+		if ("/ConnectionManager.xml".equals(path)) {
+			return scpd("ConnectionManager");
+		}
+		if ("/RenderingControl.xml".equals(path)) {
+			return scpd("RenderingControl");
+		}
+		return null;
+	}
+
+	private String handleSoap(String path, String soapAction, String body) {
+		String action = soapAction;
+		int hash = action.indexOf('#');
+		if (hash >= 0) {
+			action = action.substring(hash + 1);
+		}
+		action = action.replace("\"", "").trim();
+		if (action.length() == 0) {
+			action = xmlAction(body);
+		}
+		if (path.indexOf("AVTransport") >= 0) {
+			handleAvTransport(action, body);
+			return soapResponse("AVTransport", action, "");
+		}
+		if (path.indexOf("RenderingControl") >= 0) {
+			String response = handleRenderingControl(action, body);
+			return soapResponse("RenderingControl", action, response);
+		}
+		return soapResponse("ConnectionManager", action, handleConnectionManager(action));
+	}
+
+	private void handleAvTransport(String action, String body) {
+		if ("SetAVTransportURI".equals(action)) {
+			synchronized (stateLock) {
+				currentUri = unescape(xmlTag(body, "CurrentURI"));
+				positionMs = 0;
+				durationMs = 0;
+				positionAnchorMs = System.currentTimeMillis();
+				transportState = "STOPPED";
+			}
+			return;
+		}
+		if ("Play".equals(action)) {
+			synchronized (stateLock) {
+				transportState = "PLAYING";
+				positionAnchorMs = System.currentTimeMillis();
+			}
+			broadcastCommand(COMMAND_PLAY, 0);
+			startPlaybackActivity();
+			return;
+		}
+		if ("Pause".equals(action)) {
+			setTransportState("PAUSED");
+			broadcastCommand(COMMAND_PAUSE, 0);
+			return;
+		}
+		if ("Stop".equals(action)) {
+			setTransportState("STOPPED");
+			broadcastCommand(COMMAND_STOP, 0);
+			return;
+		}
+		if ("Seek".equals(action)) {
+			long target = parseTime(unescape(xmlTag(body, "Target")));
+			synchronized (stateLock) {
+				positionMs = target;
+				positionAnchorMs = System.currentTimeMillis();
+			}
+			broadcastCommand(COMMAND_SEEK, target / 1000);
+		}
+	}
+
+	private String handleRenderingControl(String action, String body) {
+		if ("SetVolume".equals(action)) {
+			try {
+				volume = Math.max(0, Math.min(100, Integer.parseInt(xmlTag(body, "DesiredVolume"))));
+			} catch (NumberFormatException ignored) {
+				// Keep the last valid volume.
+			}
+			return "";
+		}
+		if ("GetVolume".equals(action)) {
+			return "<CurrentVolume>" + volume + "</CurrentVolume>";
+		}
+		return "";
+	}
+
+	private String handleConnectionManager(String action) {
+		if ("GetProtocolInfo".equals(action)) {
+			return "<Source></Source><Sink>http-get:*:video/*:*\nhttp-get:*:audio/*:*</Sink>";
+		}
+		return "";
+	}
+
+	private void startPlaybackActivity() {
+		String uri;
+		synchronized (stateLock) {
+			uri = currentUri;
+		}
+		if (uri.length() == 0) {
+			return;
+		}
+		try {
+			Intent intent = new Intent(this, CastPlaybackActivity.class)
+					.putExtra(EXTRA_URL, uri)
+					.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+			startActivity(intent);
+		} catch (RuntimeException exception) {
+			logError("Unable to open cast player", exception);
+		}
+	}
+
+	private void broadcastCommand(String command, long seekSeconds) {
+		Intent intent = new Intent(ACTION_CAST_COMMAND)
+				.setPackage(getPackageName())
+				.putExtra(EXTRA_COMMAND, command)
+				.putExtra(EXTRA_URL, currentUri)
+				.putExtra(EXTRA_SEEK_SECONDS, seekSeconds);
+		sendBroadcast(intent);
+	}
+
+	private void updatePlayerState(Intent intent) {
+		String state = intent.getStringExtra(EXTRA_STATE);
+		if (state == null) {
+			return;
+		}
+		synchronized (stateLock) {
+			transportState = state;
+			positionMs = intent.getLongExtra(EXTRA_POSITION_MS, positionMs);
+			durationMs = intent.getLongExtra(EXTRA_DURATION_MS, durationMs);
+			positionAnchorMs = System.currentTimeMillis();
+		}
+	}
+
+	private void setTransportState(String state) {
+		synchronized (stateLock) {
+			positionMs = getPositionMsLocked();
+			transportState = state;
+			positionAnchorMs = System.currentTimeMillis();
+			if ("STOPPED".equals(state)) {
+				positionMs = 0;
+			}
+		}
+	}
+
+	private long getPositionMsLocked() {
+		if ("PLAYING".equals(transportState)) {
+			return Math.max(0, positionMs + System.currentTimeMillis() - positionAnchorMs);
+		}
+		return Math.max(0, positionMs);
+	}
+
+	private String deviceDescription() {
+		String base = "http://" + localAddress() + ":" + HTTP_PORT;
+		return "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+				+ "<root xmlns=\"urn:schemas-upnp-org:device-1-0\"><specVersion>"
+				+ "<major>1</major><minor>0</minor></specVersion><device>"
+				+ "<deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>"
+				+ "<friendlyName>" + FRIENDLY_NAME + "</friendlyName>"
+				+ "<manufacturer>MTGA-Legacy</manufacturer><modelName>LauncherTV</modelName>"
+				+ "<UDN>" + DEVICE_UUID + "</UDN><serviceList>"
+				+ serviceDescription("urn:schemas-upnp-org:service:AVTransport:1", base + "/AVTransport.xml", base + "/AVTransport/control")
+				+ serviceDescription("urn:schemas-upnp-org:service:ConnectionManager:1", base + "/ConnectionManager.xml", base + "/ConnectionManager/control")
+				+ serviceDescription("urn:schemas-upnp-org:service:RenderingControl:1", base + "/RenderingControl.xml", base + "/RenderingControl/control")
+				+ "</serviceList></device></root>";
+	}
+
+	private String serviceDescription(String type, String scpd, String control) {
+		String serviceId = type.contains("AVTransport") ? "AVTransport"
+				: type.contains("RenderingControl") ? "RenderingControl" : "ConnectionManager";
+		return "<service><serviceType>" + type + "</serviceType>"
+				+ "<serviceId>urn:upnp-org:serviceId:" + serviceId + "</serviceId>"
+				+ "<SCPDURL>" + scpd + "</SCPDURL><controlURL>" + control
+				+ "</controlURL><eventSubURL>/events</eventSubURL></service>";
+	}
+
+	private String scpd(String service) {
+		String actions;
+		if ("AVTransport".equals(service)) {
+			actions = "<action><name>SetAVTransportURI</name><argumentList>"
+					+ "<argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>"
+					+ "<argument><name>CurrentURI</name><direction>in</direction><relatedStateVariable>AVTransportURI</relatedStateVariable></argument>"
+					+ "<argument><name>CurrentURIMetaData</name><direction>in</direction><relatedStateVariable>AVTransportURIMetaData</relatedStateVariable></argument>"
+					+ "</argumentList></action>"
+					+ simpleAction("Play", "Speed") + simpleAction("Pause", null) + simpleAction("Stop", null)
+					+ simpleAction("Seek", "Unit|Target") + simpleAction("GetTransportInfo", null)
+					+ simpleAction("GetPositionInfo", null);
+		} else if ("RenderingControl".equals(service)) {
+			actions = simpleAction("GetVolume", null) + simpleAction("SetVolume", "DesiredVolume");
+		} else {
+			actions = simpleAction("GetProtocolInfo", null);
+		}
+		return "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+				+ "<scpd xmlns=\"urn:schemas-upnp-org:service-1-0\"><specVersion><major>1</major>"
+				+ "<minor>0</minor></specVersion><actionList>" + actions + "</actionList>"
+				+ "<serviceStateTable><stateVariable sendEvents=\"no\" multicast="
+				+ "\"no\"><name>A_ARG_TYPE_InstanceID</name><dataType>ui4</dataType></stateVariable>"
+				+ "</serviceStateTable></scpd>";
+	}
+
+	private String simpleAction(String name, String argument) {
+		String arguments = "";
+		if (argument != null) {
+			String[] values = argument.split("\\|");
+			for (String value : values) {
+				arguments += "<argument><name>" + value + "</name><direction>in</direction>"
+						+ "<relatedStateVariable>A_ARG_TYPE_String</relatedStateVariable></argument>";
+			}
+		}
+		return "<action><name>" + name + "</name><argumentList>" + arguments
+				+ "</argumentList></action>";
+	}
+
+	private String soapResponse(String service, String action, String values) {
+		return "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+				+ "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\""
+				+ " s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body>"
+				+ "<u:" + action + "Response xmlns:u=\"urn:schemas-upnp-org:service:" + service + ":1\">"
+				+ values + positionValues(action) + "</u:" + action + "Response></s:Body></s:Envelope>";
+	}
+
+	private String positionValues(String action) {
+		if ("GetTransportInfo".equals(action)) {
+			synchronized (stateLock) {
+				return "<CurrentTransportState>" + transportState + "</CurrentTransportState>"
+						+ "<CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>";
+			}
+		}
+		if ("GetPositionInfo".equals(action)) {
+			synchronized (stateLock) {
+				return "<Track>1</Track><TrackDuration>" + formatTime(durationMs)
+						+ "</TrackDuration><RelTime>" + formatTime(getPositionMsLocked())
+						+ "</RelTime><AbsTime>" + formatTime(getPositionMsLocked()) + "</AbsTime>";
+			}
+		}
+		return "";
+	}
+
+	private static String xmlAction(String body) {
+		Matcher matcher = Pattern.compile("<[^:>]*:([^ >]+)|<([^ >]+)").matcher(body);
+		while (matcher.find()) {
+			String value = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
+			if (!"Envelope".equals(value) && !"Body".equals(value)) {
+				return value;
+			}
+		}
+		return "Unknown";
+	}
+
+	private static String xmlTag(String body, String tag) {
+		Pattern pattern = Pattern.compile("<(?:[A-Za-z0-9_]+:)?" + tag
+				+ "(?:\\s[^>]*)?>(.*?)</(?:[A-Za-z0-9_]+:)?" + tag + ">",
+				Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+		Matcher matcher = pattern.matcher(body);
+		return matcher.find() ? matcher.group(1).trim() : "";
+	}
+
+	private static String headerValue(String text, String name) {
+		String[] lines = text.split("\\r?\\n");
+		for (String line : lines) {
+			int colon = line.indexOf(':');
+			if (colon > 0 && name.equalsIgnoreCase(line.substring(0, colon).trim())) {
+				return line.substring(colon + 1).trim();
+			}
+		}
+		return "";
+	}
+
+	private static String unescape(String value) {
+		return value.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+				.replace("&quot;", "\"").replace("&apos;", "'");
+	}
+
+	private static long parseTime(String value) {
+		try {
+			String[] parts = value.split(":");
+			if (parts.length == 3) {
+				return (Long.parseLong(parts[0]) * 3600 + Long.parseLong(parts[1]) * 60
+						+ Long.parseLong(parts[2])) * 1000;
+			}
+		} catch (NumberFormatException ignored) {
+			// Fall through to the zero position.
+		}
+		return 0;
+	}
+
+	private static String formatTime(long milliseconds) {
+		long seconds = Math.max(0, milliseconds / 1000);
+		return String.format(Locale.US, "%02d:%02d:%02d", seconds / 3600,
+				(seconds % 3600) / 60, seconds % 60);
+	}
+
+	private String localAddress() {
+		try {
+			WifiManager manager = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+			if (manager != null) {
+				WifiInfo info = manager.getConnectionInfo();
+				int address = info == null ? 0 : info.getIpAddress();
+				if (address != 0) {
+					return (address & 0xff) + "." + ((address >> 8) & 0xff) + "."
+							+ ((address >> 16) & 0xff) + "." + ((address >> 24) & 0xff);
+				}
+			}
+		} catch (RuntimeException ignored) {
+			// Try the network interfaces below.
+		}
+		try {
+			Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+			while (interfaces != null && interfaces.hasMoreElements()) {
+				Enumeration<InetAddress> addresses = interfaces.nextElement().getInetAddresses();
+				while (addresses.hasMoreElements()) {
+					InetAddress address = addresses.nextElement();
+					if (address instanceof Inet4Address && !address.isLoopbackAddress()) {
+						return address.getHostAddress();
+					}
+				}
+			}
+		} catch (Exception ignored) {
+			// Use loopback when the network is not ready yet.
+		}
+		return "127.0.0.1";
+	}
+
+	private static void logError(String message, Exception exception) {
+		android.util.Log.e("MTGA-Cast", message, exception);
+	}
+
+	private final class HttpRequest extends Thread {
+		private final Socket socket;
+
+		HttpRequest(Socket socket) {
+			this.socket = socket;
+		}
+
+		@Override
+		public void run() {
+			try {
+				BufferedInputStream input = new BufferedInputStream(socket.getInputStream());
+				String requestLine = readLine(input);
+				if (requestLine.length() == 0) {
+					return;
+				}
+				String[] requestParts = requestLine.split(" ");
+				String method = requestParts.length > 0 ? requestParts[0] : "";
+				String path = requestParts.length > 1 ? requestParts[1] : "/";
+				String soapAction = "";
+				int length = 0;
+				String header;
+				while ((header = readLine(input)).length() > 0) {
+					if (header.toLowerCase(Locale.US).startsWith("content-length:")) {
+						try {
+							length = Integer.parseInt(header.substring(header.indexOf(':') + 1).trim());
+						} catch (NumberFormatException ignored) {
+							length = 0;
+						}
+					}
+					if (header.toLowerCase(Locale.US).startsWith("soapaction:")) {
+						soapAction = header.substring(header.indexOf(':') + 1).trim();
+					}
+				}
+				String body = length > 0 ? readBody(input, length) : "";
+				String response = "GET".equalsIgnoreCase(method)
+						? handleGet(path) : handleSoap(path, soapAction, body);
+				if (response == null) {
+					writeResponse(404, "Not Found", "");
+				} else {
+					writeResponse(200, "OK", response);
+				}
+			} catch (Exception exception) {
+				logError("HTTP request failed", exception);
+			} finally {
+				try {
+					socket.close();
+				} catch (IOException ignored) {
+					// The client already closed the connection.
+				}
+			}
+		}
+
+		private void writeResponse(int code, String reason, String body) throws IOException {
+			byte[] bytes = body.getBytes(UTF8);
+			BufferedOutputStream output = new BufferedOutputStream(socket.getOutputStream());
+			String headers = "HTTP/1.1 " + code + " " + reason + "\r\n"
+					+ "Content-Type: text/xml; charset=\"utf-8\"\r\n"
+					+ "Content-Length: " + bytes.length + "\r\nConnection: close\r\n\r\n";
+			output.write(headers.getBytes(Charset.forName("US-ASCII")));
+			output.write(bytes);
+			output.flush();
+		}
+	}
+
+	private static String readLine(InputStream input) throws IOException {
+		ByteArrayOutputStream output = new ByteArrayOutputStream();
+		int value;
+		while ((value = input.read()) >= 0) {
+			if (value == '\n') {
+				break;
+			}
+			if (value != '\r') {
+				output.write(value);
+			}
+		}
+		return output.toString("US-ASCII");
+	}
+
+	private static String readBody(InputStream input, int length) throws IOException {
+		byte[] buffer = new byte[length];
+		int offset = 0;
+		while (offset < length) {
+			int count = input.read(buffer, offset, length - offset);
+			if (count < 0) {
+				break;
+			}
+			offset += count;
+		}
+		return new String(buffer, 0, offset, UTF8);
+	}
+}

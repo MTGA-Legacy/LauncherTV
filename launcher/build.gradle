@@ -55,8 +55,8 @@ android {
     }
 
     defaultConfig {
-        applicationId "org.cosinus.launchertv"
-        minSdkVersion 14
+        applicationId "com.mtgalegacy.launchertv"
+        minSdkVersion 19
         targetSdkVersion 37
         versionCode 202
         versionName "2.0.2"

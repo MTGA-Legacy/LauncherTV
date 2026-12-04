@@ -207,7 +207,7 @@ public class Preferences extends PreferenceActivity {
 			@Override
 			public boolean onPreferenceClick(Preference preference) {
 				try {
-					startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=org.cosinus.launchertv")));
+					startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/MTGA-Legacy/LauncherTV")));
 				} catch (Exception e) {
 					e.printStackTrace();
 					Toast.makeText(getApplicationContext(),

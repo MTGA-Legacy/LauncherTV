@@ -1,0 +1,23 @@
+# MTGA LauncherTV 投屏服务
+
+MTGA LauncherTV 内置一个轻量的 UPnP/DLNA MediaRenderer，参考
+[KBTVCaster](https://github.com/Kaiji-Z/KBTVCaster) 的设备发现和遥控流程，使用
+Android API 19 可用的 Java `Service`、`ServerSocket` 和 `MediaPlayer` 实现。
+
+## 后台运行
+
+- 启动桌面时启动 `CastReceiverService`。
+- 设备开机后由 `CastBootReceiver` 自动启动。
+- 服务使用 `START_STICKY`，Android 8 及以上显示低优先级前台通知。
+- 服务监听 SSDP `239.255.255.250:1900`，HTTP 控制端口为 `8765`。
+
+## 与系统乐播投屏共存
+
+服务使用独立的设备名、UUID、HTTP 端口和设备描述，不会停止、禁用或接管系统乐播投屏。
+手机投屏列表可以同时显示系统乐播设备和 `MTGA LauncherTV Cast`。
+
+## 支持的控制
+
+当前实现覆盖 `SetAVTransportURI`、`Play`、`Pause`、`Stop`、`Seek`、传输状态、播放位置和基础音量命令。播放地址交给电视系统 `MediaPlayer`，因此实际支持的协议、HLS 编码和 DRM 能力仍取决于电视固件；这些边界需要通过 GitHub Actions 生成 APK 后在目标电视上验证。
+
+该服务不实现 Miracast，也不修改系统投屏应用。卸载 MTGA LauncherTV 会同时移除其投屏服务。

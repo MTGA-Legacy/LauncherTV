@@ -1,0 +1,175 @@
+/*
+ * Simple TV Launcher
+ * Copyright 2017 Alexandre Del Bigio
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ */
+
+package org.cosinus.launchertv;
+
+import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.media.MediaPlayer;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.KeyEvent;
+import android.view.WindowManager;
+import android.widget.VideoView;
+
+/** Full-screen API 19 player used by the background cast receiver. */
+public class CastPlaybackActivity extends Activity {
+	private VideoView videoView;
+	private boolean receiverRegistered;
+	private String currentUrl;
+
+	private final BroadcastReceiver commandReceiver = new BroadcastReceiver() {
+		@Override
+		public void onReceive(Context context, Intent intent) {
+			if (!CastReceiverService.ACTION_CAST_COMMAND.equals(intent.getAction())) {
+				return;
+			}
+			handleCommand(intent.getStringExtra(CastReceiverService.EXTRA_COMMAND),
+					intent.getLongExtra(CastReceiverService.EXTRA_SEEK_SECONDS, 0));
+		}
+	};
+
+	@Override
+	protected void onCreate(Bundle savedInstanceState) {
+		super.onCreate(savedInstanceState);
+		getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
+				WindowManager.LayoutParams.FLAG_FULLSCREEN);
+		getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+		videoView = new VideoView(this);
+		videoView.setBackgroundColor(0xff000000);
+		videoView.setFocusable(true);
+		videoView.setFocusableInTouchMode(true);
+		setContentView(videoView);
+		videoView.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+			@Override
+			public void onPrepared(MediaPlayer mediaPlayer) {
+				videoView.start();
+				sendPlayerState("PLAYING");
+			}
+		});
+		videoView.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+			@Override
+			public void onCompletion(MediaPlayer mediaPlayer) {
+				sendPlayerState("STOPPED");
+				finish();
+			}
+		});
+		videoView.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+			@Override
+			public boolean onError(MediaPlayer mediaPlayer, int what, int extra) {
+				sendPlayerState("STOPPED");
+				finish();
+				return true;
+			}
+		});
+		IntentFilter commandFilter = new IntentFilter(CastReceiverService.ACTION_CAST_COMMAND);
+		if (Build.VERSION.SDK_INT >= 33) {
+			registerReceiver(commandReceiver, commandFilter, Context.RECEIVER_NOT_EXPORTED);
+		} else {
+			registerReceiver(commandReceiver, commandFilter);
+		}
+		receiverRegistered = true;
+		openUrl(getIntent());
+	}
+
+	@Override
+	protected void onNewIntent(Intent intent) {
+		super.onNewIntent(intent);
+		setIntent(intent);
+		openUrl(intent);
+	}
+
+	@Override
+	protected void onDestroy() {
+		if (receiverRegistered) {
+			unregisterReceiver(commandReceiver);
+			receiverRegistered = false;
+		}
+		if (videoView != null) {
+			videoView.stopPlayback();
+		}
+		super.onDestroy();
+	}
+
+	@Override
+	public void onBackPressed() {
+		handleCommand(CastReceiverService.COMMAND_STOP, 0);
+	}
+
+	@Override
+	public boolean onKeyDown(int keyCode, KeyEvent event) {
+		if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_ENTER
+				|| keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
+			handleCommand(videoView.isPlaying() ? CastReceiverService.COMMAND_PAUSE
+					: CastReceiverService.COMMAND_PLAY, 0);
+			return true;
+		}
+		if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+			seekBy(-10);
+			return true;
+		}
+		if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+			seekBy(10);
+			return true;
+		}
+		return super.onKeyDown(keyCode, event);
+	}
+
+	private void openUrl(Intent intent) {
+		String url = intent == null ? null : intent.getStringExtra(CastReceiverService.EXTRA_URL);
+		if (url == null || url.length() == 0) {
+			return;
+		}
+		if (!url.equals(currentUrl)) {
+			currentUrl = url;
+			videoView.setVideoURI(Uri.parse(url));
+		}
+	}
+
+	private void handleCommand(String command, long seekSeconds) {
+		if (CastReceiverService.COMMAND_PLAY.equals(command)) {
+			if (!videoView.isPlaying()) {
+				videoView.start();
+			}
+			sendPlayerState("PLAYING");
+		} else if (CastReceiverService.COMMAND_PAUSE.equals(command)) {
+			if (videoView.isPlaying()) {
+				videoView.pause();
+			}
+			sendPlayerState("PAUSED");
+		} else if (CastReceiverService.COMMAND_STOP.equals(command)) {
+			videoView.stopPlayback();
+			sendPlayerState("STOPPED");
+			finish();
+		} else if (CastReceiverService.COMMAND_SEEK.equals(command)) {
+			videoView.seekTo((int) Math.max(0, seekSeconds * 1000));
+			sendPlayerState(videoView.isPlaying() ? "PLAYING" : "PAUSED");
+		}
+	}
+
+	private void seekBy(int seconds) {
+		int target = Math.max(0, videoView.getCurrentPosition() + seconds * 1000);
+		videoView.seekTo(target);
+		sendPlayerState(videoView.isPlaying() ? "PLAYING" : "PAUSED");
+	}
+
+	private void sendPlayerState(String state) {
+		Intent intent = new Intent(this, CastReceiverService.class)
+				.setAction(CastReceiverService.ACTION_PLAYER_STATE)
+				.putExtra(CastReceiverService.EXTRA_STATE, state)
+				.putExtra(CastReceiverService.EXTRA_POSITION_MS,
+						videoView == null ? 0 : videoView.getCurrentPosition())
+				.putExtra(CastReceiverService.EXTRA_DURATION_MS,
+						videoView == null ? 0 : videoView.getDuration());
+		startService(intent);
+	}
+}

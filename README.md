@@ -1,15 +1,15 @@
 [![APK release](https://github.com/alescdb/LauncherTV/actions/workflows/release.yml/badge.svg)](https://github.com/alescdb/LauncherTV/actions/workflows/release.yml)
 
-# Simple TV Launcher
+# MTGA LauncherTV
 
-A lightweight Android TV launcher designed for remote controls, including older
-TV boxes running Android 4.0 or later.
+A lightweight Android TV launcher with a built-in UPnP/DLNA casting service,
+designed for remote controls and older TV boxes running Android 4.4 or later.
 
-<a href="https://play.google.com/store/apps/details?id=org.cosinus.launchertv">
+<a href="https://github.com/MTGA-Legacy/LauncherTV">
   <img src="docs/images/google-play-badge.png" alt="Get it on Google Play" width="200">
 </a>
 
-![Simple TV Launcher home screen](docs/images/home.png)
+![MTGA LauncherTV home screen](docs/images/home.png)
 
 ## Features
 
