@@ -24,6 +24,8 @@ import java.util.Map;
 /** HAP Pair-Setup and Pair-Verify state machine for AirPlay 2. */
 final class HapPairing {
     interface Store {
+        byte[] find(byte[] identifier);
+
         void save(byte[] identifier, byte[] publicKey);
     }
 
@@ -38,8 +40,6 @@ final class HapPairing {
     private final Ed25519PublicKeyParameters identityPublic;
     private final byte[] pairingIdentifier;
     private final Store store;
-    private byte[] savedControllerIdentifier;
-    private byte[] savedControllerPublicKey;
 
     private SRP6Server srp;
     private byte[] salt;
@@ -53,13 +53,10 @@ final class HapPairing {
     private byte[][] pendingSessionKeys;
     private boolean transientPairing;
 
-    HapPairing(byte[] identitySeed, String pairingIdentifier, byte[] savedIdentifier,
-            byte[] savedPublicKey, Store store) {
+    HapPairing(byte[] identitySeed, String pairingIdentifier, Store store) {
         identityPrivate = new Ed25519PrivateKeyParameters(identitySeed, 0);
         identityPublic = identityPrivate.generatePublicKey();
         this.pairingIdentifier = pairingIdentifier.getBytes(UTF8);
-        this.savedControllerIdentifier = copyIfValid(savedIdentifier);
-        this.savedControllerPublicKey = copyIfValid(savedPublicKey);
         this.store = store;
     }
 
@@ -197,10 +194,8 @@ final class HapPairing {
             ReceiverLog.w("HapPairing", "Pair-Setup controller signature verification failed");
             return HapTlv8.withError(6, 2);
         }
-        savedControllerIdentifier = identifier.clone();
-        savedControllerPublicKey = publicKey.clone();
         if (store != null) {
-            store.save(savedControllerIdentifier, savedControllerPublicKey);
+            store.save(identifier, publicKey);
         }
         byte[] signKey = HapCrypto.hkdf(srpKey, "Pair-Setup-Accessory-Sign-Salt",
                 "Pair-Setup-Accessory-Sign-Info", 32);
@@ -250,10 +245,11 @@ final class HapPairing {
                 values.get(HapTlv8.ENCRYPTED_DATA)));
         byte[] clientIdentifier = signed.get(HapTlv8.IDENTIFIER);
         byte[] clientSignature = signed.get(HapTlv8.SIGNATURE);
-        if (clientIdentifier == null || clientSignature == null || savedControllerIdentifier == null
-                || savedControllerPublicKey == null
-                || !MessageDigest.isEqual(clientIdentifier, savedControllerIdentifier)
-                || !verify(new Ed25519PublicKeyParameters(savedControllerPublicKey, 0),
+        byte[] controllerPublicKey = clientIdentifier == null || store == null
+                ? null : store.find(clientIdentifier);
+        if (clientIdentifier == null || clientSignature == null || controllerPublicKey == null
+                || controllerPublicKey.length != 32
+                || !verify(new Ed25519PublicKeyParameters(controllerPublicKey, 0),
                 HapCrypto.concatenate(verifyClientPublic, clientIdentifier, verifyServerPublic), clientSignature)) {
             return HapTlv8.withError(4, 2);
         }
@@ -331,7 +327,4 @@ final class HapPairing {
         return result;
     }
 
-    private static byte[] copyIfValid(byte[] value) {
-        return value == null || value.length == 0 ? null : value.clone();
-    }
 }

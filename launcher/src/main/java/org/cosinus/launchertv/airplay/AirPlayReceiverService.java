@@ -308,8 +308,12 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
                     MAXIMUM_FRAMES_PER_SECOND, CONTROL_PORT);
             try {
                 server = new AirPlayServer(configuration, AirPlayReceiverService.this,
-                        settings.hapControllerIdentifier(), settings.hapControllerPublicKey(),
                         new AirPlayServer.PairingStore() {
+                            @Override
+                            public byte[] find(byte[] identifier) {
+                                return settings.hapControllerPublicKey(identifier);
+                            }
+
                             @Override
                             public void save(byte[] identifier, byte[] publicKey) {
                                 settings.saveHapController(identifier, publicKey);

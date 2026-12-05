@@ -22,6 +22,8 @@ import java.util.Map;
 public final class AirPlayServer {
 
     public interface PairingStore {
+        byte[] find(byte[] identifier);
+
         void save(byte[] identifier, byte[] publicKey);
     }
 
@@ -34,8 +36,6 @@ public final class AirPlayServer {
     private final byte[] airPlayTxtRecord;
     private final byte[] raopTxtRecord;
     private final PairingStore pairingStore;
-    private final byte[] controllerIdentifier;
-    private final byte[] controllerPublicKey;
 
     private ServerSocket serverSocket;
     /** Separate TCP endpoint used by native AirPlay 2 event messages. */
@@ -52,18 +52,16 @@ public final class AirPlayServer {
     private final Object audioLock = new Object();
 
     public AirPlayServer(ReceiverConfiguration configuration, ReceiverListener listener) {
-        this(configuration, listener, null, null, null);
+        this(configuration, listener, null);
     }
 
     public AirPlayServer(ReceiverConfiguration configuration, ReceiverListener listener,
-            byte[] controllerIdentifier, byte[] controllerPublicKey, PairingStore pairingStore) {
+            PairingStore pairingStore) {
         this.configuration = configuration;
         this.listener = listener;
         this.pairingStore = pairingStore;
         airPlayTxtRecord = MulticastDnsResponder.encodeTxtRecord(configuration.airPlayTxt());
         raopTxtRecord = MulticastDnsResponder.encodeTxtRecord(configuration.raopTxt());
-        this.controllerIdentifier = controllerIdentifier;
-        this.controllerPublicKey = controllerPublicKey;
     }
 
     public byte[] airPlayTxtRecord() {
@@ -291,8 +289,12 @@ public final class AirPlayServer {
         final org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay fairPlay =
                 new org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay();
         final HapPairing hapPairing = new HapPairing(configuration.identitySeed,
-                configuration.pairingIdentifier(), controllerIdentifier, controllerPublicKey,
-                pairingStore == null ? null : new HapPairing.Store() {
+                configuration.pairingIdentifier(), pairingStore == null ? null : new HapPairing.Store() {
+                    @Override
+                    public byte[] find(byte[] identifier) {
+                        return pairingStore.find(identifier);
+                    }
+
                     @Override
                     public void save(byte[] identifier, byte[] publicKey) {
                         pairingStore.save(identifier, publicKey);

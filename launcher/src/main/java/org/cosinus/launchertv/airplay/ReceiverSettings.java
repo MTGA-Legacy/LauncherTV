@@ -5,6 +5,8 @@ import android.content.SharedPreferences;
 import android.util.Base64;
 
 import java.security.SecureRandom;
+import java.util.HashSet;
+import java.util.Set;
 
 
 /** Persistent receiver identity and user preferences. */
@@ -16,6 +18,7 @@ final class ReceiverSettings {
     private static final String KEY_IDENTITY_SEED = "identity_seed";
     private static final String KEY_HAP_CONTROLLER_IDENTIFIER = "hap_controller_identifier";
     private static final String KEY_HAP_CONTROLLER_PUBLIC_KEY = "hap_controller_public_key";
+    private static final String KEY_HAP_CONTROLLERS = "hap_controllers";
     private static final String KEY_START_ON_BOOT = "start_on_boot";
     private static final String KEY_VIDEO_HEIGHT = "video_height";
 
@@ -67,20 +70,51 @@ final class ReceiverSettings {
         return readBytes(KEY_IDENTITY_SEED, 32);
     }
 
-    byte[] hapControllerIdentifier() {
-        return optionalBytes(KEY_HAP_CONTROLLER_IDENTIFIER);
+    synchronized byte[] hapControllerPublicKey(byte[] identifier) {
+        String encodedIdentifier = Base64.encodeToString(identifier, Base64.NO_WRAP);
+        Set<String> controllers = preferences.getStringSet(KEY_HAP_CONTROLLERS, null);
+        if (controllers != null) {
+            String prefix = encodedIdentifier + ":";
+            for (String controller : controllers) {
+                if (controller.startsWith(prefix)) {
+                    try {
+                        return Base64.decode(controller.substring(prefix.length()), Base64.NO_WRAP);
+                    } catch (IllegalArgumentException ignored) {
+                        return null;
+                    }
+                }
+            }
+        }
+        if (encodedIdentifier.equals(preferences.getString(KEY_HAP_CONTROLLER_IDENTIFIER, null))) {
+            return optionalBytes(KEY_HAP_CONTROLLER_PUBLIC_KEY);
+        }
+        return null;
     }
 
-    byte[] hapControllerPublicKey() {
-        return optionalBytes(KEY_HAP_CONTROLLER_PUBLIC_KEY);
-    }
-
-    void saveHapController(byte[] identifier, byte[] publicKey) {
+    synchronized void saveHapController(byte[] identifier, byte[] publicKey) {
+        String encodedIdentifier = Base64.encodeToString(identifier, Base64.NO_WRAP);
+        String encodedPublicKey = Base64.encodeToString(publicKey, Base64.NO_WRAP);
+        Set<String> controllers = new HashSet<String>();
+        Set<String> existing = preferences.getStringSet(KEY_HAP_CONTROLLERS, null);
+        if (existing != null) {
+            controllers.addAll(existing);
+        }
+        String legacyIdentifier = preferences.getString(KEY_HAP_CONTROLLER_IDENTIFIER, null);
+        String legacyPublicKey = preferences.getString(KEY_HAP_CONTROLLER_PUBLIC_KEY, null);
+        if (legacyIdentifier != null && legacyPublicKey != null) {
+            controllers.add(legacyIdentifier + ":" + legacyPublicKey);
+        }
+        String prefix = encodedIdentifier + ":";
+        for (String controller : new HashSet<String>(controllers)) {
+            if (controller.startsWith(prefix)) {
+                controllers.remove(controller);
+            }
+        }
+        controllers.add(prefix + encodedPublicKey);
         preferences.edit()
-                .putString(KEY_HAP_CONTROLLER_IDENTIFIER,
-                        Base64.encodeToString(identifier, Base64.NO_WRAP))
-                .putString(KEY_HAP_CONTROLLER_PUBLIC_KEY,
-                        Base64.encodeToString(publicKey, Base64.NO_WRAP))
+                .putStringSet(KEY_HAP_CONTROLLERS, controllers)
+                .putString(KEY_HAP_CONTROLLER_IDENTIFIER, encodedIdentifier)
+                .putString(KEY_HAP_CONTROLLER_PUBLIC_KEY, encodedPublicKey)
                 .commit();
     }
 
