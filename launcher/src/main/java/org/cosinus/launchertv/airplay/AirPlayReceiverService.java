@@ -534,6 +534,11 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
     }
 
     @Override
+    public void onAudioRate(float rate) {
+        audioRenderer.setPlaying(rate != 0.0f);
+    }
+
+    @Override
     public void onVolume(float decibels) {
         ReceiverLog.i(TAG, "Volume " + decibels + " dB");
         audioRenderer.setVolume(decibels);

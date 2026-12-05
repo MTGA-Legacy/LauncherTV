@@ -84,7 +84,7 @@ AAD = header[4:12]         # timestamp(4) + SSRC(4)
 1. 在 binary plist `SETUP` 解析中优先读取 `streams[].shk`、`streams[].shiv`；存在 `streams` 时不要因为缺少 `ekey/eiv` 直接返回“未建立会话”。
 2. 为 `type=96/103` 增加 ChaCha20-Poly1305 RTP 解密分支；保留现有 AES-CBC 分支，并按 key 长度区分路径。
 3. 增加每个 AirPlay RTSP 连接的 `recorded` 状态和 `Events-Salt` 加密 event socket 生命周期，再接入 native AP2 audio。
-4. 控制连接增加 `SETPEERS`、`SETPEERSX` 和 `SETRATEANCHORTIME` 的最小兼容处理：保存当前连接的 peer/anchor 状态并记录摘要，媒体数据路径不被改变。
+4. 控制连接增加 `SETPEERS`、`SETPEERSX` 和 `SETRATEANCHORTIME` 的最小兼容处理：保存当前连接的 peer/anchor 状态并记录摘要，并将 `rate=0/1` 接到原生音频输出的暂停/恢复。
 5. 先用离线 packet fixture 覆盖 RTP 拆包、AAD、nonce、tag 边界；GitHub Actions 只证明编译/静态检查，真实 Apple 客户端兼容性仍需目标电视联调。
 
 ## 参考来源

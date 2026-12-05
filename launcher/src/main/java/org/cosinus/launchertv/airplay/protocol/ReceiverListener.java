@@ -36,6 +36,9 @@ public interface ReceiverListener {
 
     void onAudioStopped();
 
+    /** Changes native AirPlay audio playback rate; rate 0 pauses and rate 1 resumes. */
+    void onAudioRate(float rate);
+
     /** Volume in AirPlay decibels: 0 is full scale, -30 the quietest audible step, -144 mute. */
     void onVolume(float decibels);
 

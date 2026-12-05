@@ -35,6 +35,7 @@ final class AudioRenderer {
     private final LinkedBlockingDeque<Object> queue = new LinkedBlockingDeque<>();
     private Thread thread;
     private volatile boolean running;
+    private volatile boolean paused;
     private volatile float volume = 1.0f;
 
     private int compressionType;
@@ -72,6 +73,7 @@ final class AudioRenderer {
         lowLatency = screenAudio;
         queueLimit = screenAudio ? Math.max(4, 150 / frameMilliseconds) : Math.max(64, 4000 / frameMilliseconds);
         queue.clear();
+        paused = false;
         // A restarted stream gets a new AudioTrack whose playback head starts at zero again.
         framesWritten = 0;
         statisticsStart = 0;
@@ -95,6 +97,7 @@ final class AudioRenderer {
 
     synchronized void stop() {
         running = false;
+        paused = false;
         if (thread != null) {
             thread.interrupt();
             try {
@@ -108,7 +111,7 @@ final class AudioRenderer {
     }
 
     void onFrame(byte[] frame) {
-        if (!running) {
+        if (!running || paused) {
             return;
         }
         while (queue.size() >= queueLimit) {
@@ -122,6 +125,15 @@ final class AudioRenderer {
     void flush() {
         queue.clear();
         queue.offerLast(FLUSH);
+    }
+
+    /** Pauses native AirPlay audio without tearing down its decoder or network stream. */
+    void setPlaying(boolean playing) {
+        boolean wasPaused = paused;
+        paused = !playing;
+        if (!wasPaused && paused) {
+            queue.clear();
+        }
     }
 
     /** AirPlay volume: 0 dB is full, -30 dB the lowest step, -144 dB mute. */
@@ -148,7 +160,10 @@ final class AudioRenderer {
                 }
                 try {
                     applyVolume();
-                    if (item == FLUSH) {
+                    applyPlaybackState();
+                    if (paused) {
+                        continue;
+                    } else if (item == FLUSH) {
                         flushOutput();
                     } else if (item instanceof byte[]) {
                         decode((byte[]) item);
@@ -377,6 +392,21 @@ final class AudioRenderer {
                 track.setStereoVolume(current, current);
             }
             appliedVolume = current;
+        }
+    }
+
+    private void applyPlaybackState() {
+        if (track == null) {
+            return;
+        }
+        if (paused) {
+            if (track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                track.pause();
+                ReceiverLog.i(TAG, "Audio paused by AirPlay rate anchor");
+            }
+        } else if (track.getPlayState() == AudioTrack.PLAYSTATE_PAUSED) {
+            track.play();
+            ReceiverLog.i(TAG, "Audio resumed by AirPlay rate anchor");
         }
     }
 
