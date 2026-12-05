@@ -952,10 +952,15 @@ public final class AirPlayServer {
                     }
                 } else if ("spos".equals(value)) {
                     Object params = command.get("params");
-                    if (!nativeAudio && params instanceof Map) {
+                    if (params instanceof Map) {
                         Object position = ((Map<?, ?>) params).get("kMRMediaRemoteOptionPlaybackPosition");
                         if (position instanceof Number) {
-                            listener.onVideoUrlScrub(((Number) position).doubleValue());
+                            double seconds = ((Number) position).doubleValue();
+                            if (nativeAudio) {
+                                listener.onAudioSeek(seconds);
+                            } else {
+                                listener.onVideoUrlScrub(seconds);
+                            }
                         }
                     }
                 } else if ("stop".equals(value)) {

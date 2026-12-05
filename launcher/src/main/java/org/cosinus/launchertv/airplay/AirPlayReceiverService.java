@@ -593,6 +593,11 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
     }
 
     @Override
+    public void onAudioSeek(double positionSeconds) {
+        audioRenderer.seek(Math.max(0.0, positionSeconds));
+    }
+
+    @Override
     public void onVolume(float decibels) {
         ReceiverLog.i(TAG, "Volume " + decibels + " dB");
         audioRenderer.setVolume(decibels);

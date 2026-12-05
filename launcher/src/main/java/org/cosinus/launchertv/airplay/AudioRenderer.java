@@ -36,6 +36,7 @@ final class AudioRenderer {
     private Thread thread;
     private volatile boolean running;
     private volatile boolean paused;
+    private volatile boolean awaitingTimelineAnchor;
     private volatile float volume = 1.0f;
     private volatile PlaybackAnchor timelineAnchor;
 
@@ -75,6 +76,7 @@ final class AudioRenderer {
         queueLimit = screenAudio ? Math.max(4, 150 / frameMilliseconds) : Math.max(64, 4000 / frameMilliseconds);
         queue.clear();
         paused = false;
+        awaitingTimelineAnchor = false;
         timelineAnchor = null;
         // A restarted stream gets a new AudioTrack whose playback head starts at zero again.
         framesWritten = 0;
@@ -113,7 +115,7 @@ final class AudioRenderer {
     }
 
     void onFrame(byte[] frame, long rtpTimestamp) {
-        if (!running || paused) {
+        if (!running || paused || awaitingTimelineAnchor) {
             return;
         }
         while (queue.size() >= queueLimit) {
@@ -133,6 +135,9 @@ final class AudioRenderer {
     void setPlaying(boolean playing) {
         boolean wasPaused = paused;
         paused = !playing;
+        if (playing) {
+            awaitingTimelineAnchor = false;
+        }
         if (!wasPaused && paused) {
             queue.clear();
         }
@@ -145,6 +150,7 @@ final class AudioRenderer {
             return;
         }
         timelineAnchor = new PlaybackAnchor(rtpTimestamp & 0xFFFFFFFFL, localMonotonicNanos);
+        awaitingTimelineAnchor = false;
         queue.clear();
         paused = false;
     }
@@ -155,6 +161,20 @@ final class AudioRenderer {
             return;
         }
         timelineAnchor = new PlaybackAnchor(rtpTimestamp & 0xFFFFFFFFL, localMonotonicNanos);
+        awaitingTimelineAnchor = false;
+    }
+
+    /**
+     * Drops frames from the previous native AirPlay timeline. The sender follows the command
+     * with SETRATEANCHORTIME or SETRATE, which installs the new RTP anchor before playback.
+     */
+    void seek(double positionSeconds) {
+        queue.clear();
+        queue.offerLast(FLUSH);
+        timelineAnchor = null;
+        awaitingTimelineAnchor = true;
+        paused = false;
+        ReceiverLog.i(TAG, "Native audio seek to " + positionSeconds + " seconds; awaiting new RTP anchor");
     }
 
     /** AirPlay volume: 0 dB is full, -30 dB the lowest step, -144 dB mute. */

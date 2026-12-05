@@ -45,6 +45,12 @@ public interface ReceiverListener {
     /** Updates an active audio stream's RTP-to-local-time sync without flushing buffered frames. */
     void onAudioSyncAnchor(long rtpTimestamp, long localMonotonicNanos);
 
+    /**
+     * Seeks a native AirPlay audio timeline. The sender supplies the new RTP/time anchor
+     * immediately after this command; the renderer must discard frames from the old timeline.
+     */
+    void onAudioSeek(double positionSeconds);
+
     /** Volume in AirPlay decibels: 0 is full scale, -30 the quietest audible step, -144 mute. */
     void onVolume(float decibels);
 
