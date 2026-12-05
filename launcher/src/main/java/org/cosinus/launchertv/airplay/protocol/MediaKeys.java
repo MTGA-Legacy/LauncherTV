@@ -126,8 +126,15 @@ public final class MediaKeys {
 
         /** Native AirPlay 2 realtime audio uses the per-packet stream key and nonce. */
         public AudioDecryptor(byte[] streamKey, boolean chacha) throws Exception {
+            if (streamKey == null || streamKey.length < 32) {
+                throw new IllegalArgumentException("AirPlay 2 ChaCha audio key must be at least 32 bytes");
+            }
             cipher = null;
-            key = new SecretKeySpec(streamKey, "AES");
+            // SRP transient pairing exposes a 64-byte secret in some senders, while
+            // ChaCha20-Poly1305 always uses exactly the first 32 bytes as its key.
+            // Copying also prevents a mutable plist buffer from changing the key
+            // after the stream has been created.
+            key = new SecretKeySpec(Arrays.copyOf(streamKey, 32), "ChaCha20");
             iv = null;
             this.chacha = chacha;
         }

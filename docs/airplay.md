@@ -27,6 +27,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 2 当前完成 HAP 持久配对（M1–M6，含 M5 控制器签名校验）、Transient Pairing（M1–M4）、验证、控制通道加密，以及将验证密钥传入现有媒体 SETUP；mDNS/`/info` 已声明 CoreUtils、HomeKit 和 transient pairing 能力。真实 Apple 客户端兼容性仍需电视联调；Transient 会话不会写入持久化控制器身份。
 - URL 视频播放依赖电视系统 `MediaPlayer` 的格式、网络和 DRM 能力；
 - Transient 会话的 SRP 共享密钥已用于 FairPlay 媒体会话派生；音频/镜像是否能被具体 Apple 客户端接受仍需真实设备验证；
+- AirPlay 2 ChaCha20-Poly1305 音频使用 `shk` 的前 32 字节作为密钥，兼容发送端提供的 64 字节瞬时配对材料；
 - FairPlay DRM 内容（例如 Netflix、Apple TV+）不能保证工作；
 - Miracast、Chromecast 和乐播私有协议不属于此实现；
 - 实际视频编码和 HLS/音频能力仍取决于电视固件的解码器。
