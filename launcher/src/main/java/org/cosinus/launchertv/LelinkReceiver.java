@@ -230,6 +230,21 @@ public final class LelinkReceiver {
 			response.put("vv", "0");
 			response.put("w", 1920);
 			response.put("h", 1080);
+				response.put("channel", "5.0");
+				response.put("lebofeature", 0);
+				response.put("packagename", "");
+				response.put("u", "");
+				response.put("appinfo", "");
+				response.put("htv", 0);
+				response.put("atv", 0);
+				response.put("etv", "");
+				response.put("hmd", "");
+				response.put("hstv", "");
+				response.put("a", "");
+				response.put("t", "");
+				response.put("tunnels", 0);
+				response.put("drainage", 0);
+				response.put("omd", "");
 			response.put("remote", 1);
 			response.put("feature", 0);
 			byte[] body = response.toString().getBytes(UTF8);
@@ -251,6 +266,11 @@ public final class LelinkReceiver {
 			String path = request.path;
 			if ("/server-info".equals(path)) {
 				writeResponse(socket, 200, "text/x-apple-plist+xml", serverInfo().getBytes(UTF8));
+			} else if ("/lelink-player-info".equals(path) || "/lelink-playinfo".equals(path)
+					|| "/lelink-info".equals(path) || "/playback-info".equals(path)) {
+				writeResponse(socket, 200, "application/plist+xml", playerInfo().getBytes(UTF8));
+			} else if ("/lelink-mirror-status".equals(path)) {
+				writeResponse(socket, 200, "application/json", "{\"state\":\"ready\"}".getBytes(UTF8));
 			} else if ("/play".equals(path)) {
 				Map<String, String> values = textParameters(request.body);
 				String url = value(values, "content-location");
@@ -279,6 +299,9 @@ public final class LelinkReceiver {
 				}
 				writeResponse(socket, 200, "text/parameters", "duration: 0\r\nposition: 0\r\n".getBytes(UTF8));
 			} else if ("/ping".equals(path) || "/info".equals(path)) {
+				writeResponse(socket, 200, "text/parameters", new byte[0]);
+			} else if ("/heartbat".equals(path) || "/feedback".equals(path)
+					|| "/lelink-feedback".equals(path) || "/reverse".equals(path)) {
 				writeResponse(socket, 200, "text/parameters", new byte[0]);
 			} else {
 				writeResponse(socket, 200, "text/parameters", new byte[0]);
@@ -480,6 +503,16 @@ public final class LelinkReceiver {
 		return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
 				+ "<key>features</key><string>0x0</string><key>protovers</key><string>1.0</string>"
 				+ "<key>srcvers</key><string>1.0</string><key>name</key><string>MTGA LauncherTV</string>"
+				+ "</dict></plist>";
+	}
+
+	private String playerInfo() {
+		return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
+				+ "<key>name</key><string>MTGA LauncherTV</string>"
+				+ "<key>width</key><integer>1920</integer><key>height</key><integer>1080</integer>"
+				+ "<key>version</key><string>1</string><key>vv</key><integer>0</integer>"
+				+ "<key>features</key><integer>223</integer>"
+				+ "<key>device-id</key><string>" + deviceId + "</string>"
 				+ "</dict></plist>";
 	}
 
