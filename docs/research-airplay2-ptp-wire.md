@@ -1,0 +1,50 @@
+# AirPlay 2 PTP 时间链路核对
+
+调研日期：2026-12-05。本文核对当前 `codex/simple-api19` 的 PTP SETUP 响应、时间头和音频时间通知包。只记录可追溯的公开源码与抓包说明；tvpipe 文档中的行为不是 Apple 官方规范，须按其注明的证据等级理解。
+
+## 结论
+
+1. **响应头为接收端时钟提供映射入口。** tvpipe 记录 `X-Apple-RequestReceivedTimestamp` 和 `X-Apple-ProcessingTime` 都是接收端时钟的十进制毫秒；发送端将它们用于映射接收端时钟与自己的 PTP timeline。初始 `/info` 响应和后续响应都可提供校准值；此方法本身不需要绑定 UDP 319/320。[tvpipe 时间映射说明](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/docs/airplay-mirroring.md#L926-L965)、[实现](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/crates/tvpipe/src/airplay/timing.rs#L1-L10)
+2. **头应覆盖 PTP 会话中的后续响应。** tvpipe 将同一组头加在每个响应上，并在读取 `/feedback` 响应时重新校准锚点，若新值落后于本地投影则保持时钟单调。[抓包记录与规则](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/docs/airplay-mirroring.md#L391-L394)、[重锚逻辑](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/crates/tvpipe/src/airplay/timing.rs#L49-L55)
+3. **AirPlay 2 RTCP PTP announce 是 28 字节 `0xD7` 包。** openairplay 解析出 `senderRtpTimestamp` 位于偏移 4，远端 monotonic/PTP 时间位于偏移 8，`playAtRtpTimestamp` 位于偏移 16，Clock Identity 位于偏移 20。PTP announce 不等同于 AirPlay 1 的 NTP `0xD4` 包。[openairplay RTCP 解析](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/control.py#L44-L85)
+4. **`SETRATEANCHORTIME` 给出播放速率、RTP 时间和网络时间锚点。** openairplay 的媒体层把 `networkTimeSecs` 与 64 位 `networkTimeFrac` 组合成远端 monotonic 纳秒，并记录 `networkTimeTimelineID` 与 `rtpTime`；它的注释说明要把远端 monotonic 时间关联到本地 PTP 时间，不能直接把该值当作本机 `System.nanoTime()`。[openairplay 锚点字段处理](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/session_properties.py#L81-L109)
+5. **字段单位来自公开实现注释，不是官方 AirPlay 规格。** openairplay 将 `networkTimeFrac` 的单位写为 `1/2^64` 秒；tvpipe 的 PTP 时间头则使用毫秒并把毫秒转换为 32.32 秒。这两种表示不能直接互换，必须先还原秒数，再按目标时钟映射。[openairplay 字段](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/session_properties.py#L95-L103)、[tvpipe 固定点转换](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/crates/tvpipe/src/airplay/timing.rs#L18-L55)
+
+## 当前实现对照
+
+| 项目 | 当前代码 | 证据结论 |
+|---|---|---|
+| `X-Apple-RequestReceivedTimestamp` | 每个 HTTP/RTSP 响应都写入 | 十进制毫秒，来自接收端自己的单调时钟；`GET /info` 阶段即可供发送端建立接收端时钟映射，不代表发送端 PTP 绝对时间 |
+| `X-Apple-ProcessingTime` | 每个 HTTP/RTSP 响应都按请求读取完成后的实际处理耗时写入 | 十进制毫秒；接收时间加处理耗时近似响应生成时刻 |
+| 后续响应头 | 每个 HTTP/RTSP 响应统一添加 | 发送端可从初始 `/info` 和后续 `/feedback` 响应读取时钟校准值 |
+| `timingPeerInfo.ClockID` | 已返回 | 生成稳定本地 ID |
+| `timingPeerInfo.ClockPorts` | 当前未返回 | 字段是 `{peer ID: PTP port number}`；公开实现将它解释为本设备面向该 peer 使用的 PTP 逻辑端口号，示例值有 `32787`。它不是 UDP 319/320。当前接收端没有可通告的 gPTP PortIdentity，因此继续省略，不伪造端口值 |
+| RTCP `0xD7` | `AudioStreamReceiver` 把类型按 `0x7f` 掩码后忽略非重传包 | PTP announce 的原始包型是 `0xD7`，其长度字段应为 6（总长 28）；当前代码没有读取 clock identity 或发送端 RTP/PTP 对照 |
+| `SETRATEANCHORTIME` | 保存 network time 与 ID，但把 `rtpTime` 锚定到收到 RTSP 消息的本机时刻 | 忽略了发送端给出的 `networkTimeSecs/networkTimeFrac`，不能处理提前下发的播放锚点或时间轴重校准 |
+
+当前代码位置：`AirPlayServer.Connection.run()` 记录请求读取完成后的单调毫秒并给响应加实际处理耗时；`timingPeerInfo()` 返回 ClockID 但没有 ClockPorts；`AudioStreamReceiver.receive()` 当前只处理 `0x56` 重传响应。
+
+## 已完成调整
+
+1. 所有 HTTP/RTSP 响应都返回接收端单调毫秒时间和实际处理耗时，包括 PTP 协商前的 `/info`。
+2. `ClockPorts` 继续省略。参考资料已说明它是 PTP 逻辑端口映射，但当前接收端没有运行对应的 gPTP 时序端口，不能虚构一个值。
+
+## 后续实施路径
+
+1. `SETRATEANCHORTIME` 的定义是：某个 PTP timeline 上的 network time 对应要播放的 RTP 时间。必须先有从该 timeline 到本机 monotonic 时钟的有效映射，才能把它转换成 AudioTrack 的目标时间；当前代码仍将 RTP 锚点设为收到控制消息时的本机时刻。
+2. 公开 receiver 实现识别 RTCP `0xD7` 的 PTP announce，但本项目尚未读取包中的远端 RTP/PTP 对照和 Clock Identity。补充解析后，也只有在时钟映射有效时才能据此排程。
+3. 只有实现 gPTP 时序与 PortIdentity 后，才加入 `ClockPorts`；不要把 UDP 319/320 填入该 plist 字段。
+
+以上后续工作是依据开源实现字段推导的实施路径，不是 Apple 官方规范。完整 PTP 同步仍需真实 Apple 发送端与 Android 4.4 设备联调。
+
+## 参考来源
+
+- [tvpipe AirPlay mirroring 时钟格式、PTP 锚点与真实 Apple TV 会话](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/docs/airplay-mirroring.md#L391-L394)：所有响应中的毫秒时间头与反馈重锚说明。
+- [tvpipe PTP 头映射实现](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/crates/tvpipe/src/airplay/timing.rs#L49-L55)：毫秒解析、锚点生成。
+- [openairplay RTCP PTP/NTP 包解析](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/control.py#L44-L85)：PTP PT、包长、RTP/PTP/Clock Identity offsets。
+- [openairplay `SETRATEANCHORTIME` 字段解析](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/session_properties.py#L81-L109)：锚点概念、字段单位与远端时钟域。
+- [cidermill-airplay `RateAnchor`](https://docs.rs/cidermill-airplay/latest/cidermill_airplay/audio/control/struct.RateAnchor.html)：明确定义 `SETRATEANCHORTIME` 的 network time、RTP 时间与 timeline ID 关系。
+- [openairplay timing peer SETUP 示例](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2-receiver.py#L211-L224)：明确区分 legacy `timingPort` 与 PTP `timingPeerInfo`，但不实现完整 ClockPorts。
+- [cidermill-airplay `TimingPeerInfo`](https://docs.rs/cidermill-airplay/latest/cidermill_airplay/audio/control/struct.TimingPeerInfo.html)：将 `ClockPorts` 定义为 peer ID 到本机 PTP 逻辑端口号的映射；文档说明接收端字段形状来自 tvOS 26 观察。
+- [raspair PTP entertainment group 示例](https://github.com/pmdroid/raspair/blob/d184c10a1917b331329ab112a4f5a06111d8d783/apps/airplay-rs/docs/ENTERTAINMENT_GROUPS.md)：SETUP/peer 样例中的 `ClockPorts` 值为 `32787`，可见其不是 UDP 319/320。
+- [Music Assistant AirPlay CLI PTP 实现](https://github.com/music-assistant/airplay-cli/blob/main/src/ap2_ptp.c)：区分 PTP event/general 传输的 UDP 319/320 与时序包中的 PTP port identity。

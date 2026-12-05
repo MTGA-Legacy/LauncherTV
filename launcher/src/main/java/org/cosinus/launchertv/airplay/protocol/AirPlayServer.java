@@ -338,12 +338,15 @@ public final class AirPlayServer {
                         if (sequence != null) {
                             response.headers.put("CSeq", sequence);
                         }
-                        if (ptpSession) {
-                            response.headers.put("X-Apple-RequestReceivedTimestamp",
-                                    Long.toString(requestReceivedTimestamp));
-                            response.headers.put("X-Apple-ProcessingTime", "1");
-                        }
                     }
+                    // AirPlay uses these receiver-clock timestamps to establish its
+                    // PTP timeline mapping. Send them from the first /info response so
+                    // the sender can correlate the clock before SETUP negotiates PTP.
+                    response.headers.put("X-Apple-RequestReceivedTimestamp",
+                            Long.toString(requestReceivedTimestamp));
+                    long processingTime = Math.max(0L,
+                            System.nanoTime() / 1000000L - requestReceivedTimestamp);
+                    response.headers.put("X-Apple-ProcessingTime", Long.toString(processingTime));
                     response.write(out, request.protocol);
                     if (response.closeAfterSending) {
                         break;
@@ -866,13 +869,8 @@ public final class AirPlayServer {
             String timingProtocol = stringValue(body.get("timingProtocol"), "");
             ptpSession = "PTP".equalsIgnoreCase(timingProtocol);
             if (ptpSession) {
-                // AirPlay 2 PTP senders use the SETUP response as the first
-                // description of the receiver's clock.  The timestamps are
-                // Android's boot-relative monotonic milliseconds, matching
-                // the sender's clock correlation domain.
-                response.header("X-Apple-RequestReceivedTimestamp",
-                        Long.toString(System.nanoTime() / 1000000L));
-                response.header("X-Apple-ProcessingTime", "1");
+                // These headers are supplied by the RTSP connection loop from the
+                // receiver's monotonic clock; they are not a shared PTP timestamp.
                 // PTP sessions use timingPeerInfo; timingPort is the legacy NTP endpoint.
                 reply.put("timingPort", 0L);
                 Map<String, Object> peer = timingPeerInfo();
