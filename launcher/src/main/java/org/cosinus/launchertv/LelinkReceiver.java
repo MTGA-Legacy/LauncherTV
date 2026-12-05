@@ -27,10 +27,15 @@ import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.Charset;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 /** Lelink v1 discovery, URL control and H.264 mirror receiver. */
 public final class LelinkReceiver {
@@ -43,6 +48,7 @@ public final class LelinkReceiver {
 	private static final int MARKER_FRAME = 262;
 	private static final int MARKER_CONFIG = 4;
 	private static final int MARKER_AVCC = 6;
+	private static final byte[] MIRROR_AES_KEY = mirrorKey();
 
 	interface Callback {
 		void onPlay(String url, long startSeconds, HashMap<String, String> headers);
@@ -439,12 +445,14 @@ public final class LelinkReceiver {
 	}
 
 	private void handleMirrorData(Socket socket) {
+		byte[] mirrorIv = null;
 		try {
 			BufferedInputStream input = new BufferedInputStream(socket.getInputStream());
 			Request request = Request.read(input);
 			if (request == null) {
 				return;
 			}
+			mirrorIv = mirrorIv(request.headers.get("stream-time"));
 			writeResponse(socket, 200, "text/x-apple-plist+xml",
 					"<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist><dict><key>width</key><integer>1920</integer><key>height</key><integer>1080</integer><key>refreshRate</key><real>60</real></dict></plist>".getBytes(UTF8));
 			byte[] header = new byte[FRAME_HEADER_SIZE];
@@ -466,7 +474,11 @@ public final class LelinkReceiver {
 					if (!readFully(input, payload, 0, size)) {
 						break;
 					}
-					callback.onMirrorFrame(payload, keyFrame, width, height);
+					keyFrame = keyFrame || isH264KeyFrame(payload);
+					if (keyFrame && mirrorIv != null) {
+						payload = decryptMirrorKeyFrame(payload, mirrorIv);
+					}
+					callback.onMirrorFrame(toAnnexB(payload), keyFrame, width, height);
 				} else if (marker == MARKER_CONFIG || marker == MARKER_AVCC) {
 					int size = frameLength;
 					if (size <= 0 || size > 1024 * 1024) {
@@ -487,6 +499,94 @@ public final class LelinkReceiver {
 		} finally {
 			callback.onMirrorStopped();
 			close(socket);
+		}
+	}
+
+	/** Lelink v1 encrypts a block-aligned part of each IDR frame, leaving the NAL header and tail clear. */
+	private static byte[] decryptMirrorKeyFrame(byte[] payload, byte[] iv) {
+		int header = nalHeaderOffset(payload);
+		if (header < 0) {
+			return payload;
+		}
+		int encryptedLength = (payload.length - header - 1) / 32 * 16;
+		if (encryptedLength < 16 || header + 1 + encryptedLength > payload.length) {
+			return payload;
+		}
+		try {
+			Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
+			cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(MIRROR_AES_KEY, "AES"),
+					new IvParameterSpec(iv));
+			byte[] decrypted = cipher.doFinal(payload, header + 1, encryptedLength);
+			byte[] result = payload.clone();
+			System.arraycopy(decrypted, 0, result, header + 1, decrypted.length);
+			return result;
+		} catch (Exception error) {
+			Log.w(TAG, "Unable to decrypt Lelink key frame", error);
+			return payload;
+		}
+	}
+
+	private static byte[] toAnnexB(byte[] payload) {
+		if (payload.length >= 4 && payload[0] == 0 && payload[1] == 0
+				&& payload[2] == 0 && payload[3] == 1) {
+			return payload;
+		}
+		if (payload.length >= 3 && payload[0] == 0 && payload[1] == 0 && payload[2] == 1) {
+			return payload;
+		}
+		byte[] result = new byte[payload.length + 4];
+		result[0] = 0;
+		result[1] = 0;
+		result[2] = 0;
+		result[3] = 1;
+		System.arraycopy(payload, 0, result, 4, payload.length);
+		return result;
+	}
+
+	private static boolean isH264KeyFrame(byte[] payload) {
+		int offset = nalHeaderOffset(payload);
+		return offset >= 0 && (payload[offset] & 0x1f) == 5;
+	}
+
+	private static int nalHeaderOffset(byte[] payload) {
+		if (payload.length == 0) {
+			return -1;
+		}
+		if (payload.length >= 4 && payload[0] == 0 && payload[1] == 0
+				&& payload[2] == 0 && payload[3] == 1) {
+			return 4;
+		}
+		if (payload.length >= 3 && payload[0] == 0 && payload[1] == 0 && payload[2] == 1) {
+			return 3;
+		}
+		return 0;
+	}
+
+	private static byte[] mirrorKey() {
+		try {
+			byte[] digest = MessageDigest.getInstance("MD5").digest("Happycast/1.0".getBytes(UTF8));
+			for (int index = 0; index < digest.length; index++) {
+				digest[index] ^= 0x78;
+			}
+			return digest;
+		} catch (Exception error) {
+			throw new AssertionError(error);
+		}
+	}
+
+	private static byte[] mirrorIv(String streamTime) {
+		if (streamTime == null || streamTime.length() == 0) {
+			return null;
+		}
+		try {
+			byte[] digest = MessageDigest.getInstance("MD5").digest(streamTime.getBytes(UTF8));
+			for (int index = 0; index < digest.length; index++) {
+				digest[index] ^= 0x78;
+			}
+			return digest;
+		} catch (Exception error) {
+			Log.w(TAG, "Unable to derive Lelink mirror IV", error);
+			return null;
 		}
 	}
 
