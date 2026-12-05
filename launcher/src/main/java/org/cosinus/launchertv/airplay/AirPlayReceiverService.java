@@ -288,7 +288,14 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
                     settings.deviceIdentifier(), settings.identitySeed(), size.x, size.y,
                     MAXIMUM_FRAMES_PER_SECOND, CONTROL_PORT);
             try {
-                server = new AirPlayServer(configuration, AirPlayReceiverService.this);
+                server = new AirPlayServer(configuration, AirPlayReceiverService.this,
+                        settings.hapControllerIdentifier(), settings.hapControllerPublicKey(),
+                        new AirPlayServer.PairingStore() {
+                            @Override
+                            public void save(byte[] identifier, byte[] publicKey) {
+                                settings.saveHapController(identifier, publicKey);
+                            }
+                        });
                 server.start();
                 List<MulticastDnsResponder.Service> services = new ArrayList<>();
                 services.add(new MulticastDnsResponder.Service(configuration.name, "_airplay._tcp.local",

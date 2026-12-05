@@ -14,6 +14,8 @@ final class ReceiverSettings {
     private static final String KEY_NAME = "name";
     private static final String KEY_DEVICE_IDENTIFIER = "device_identifier";
     private static final String KEY_IDENTITY_SEED = "identity_seed";
+    private static final String KEY_HAP_CONTROLLER_IDENTIFIER = "hap_controller_identifier";
+    private static final String KEY_HAP_CONTROLLER_PUBLIC_KEY = "hap_controller_public_key";
     private static final String KEY_START_ON_BOOT = "start_on_boot";
     private static final String KEY_VIDEO_HEIGHT = "video_height";
 
@@ -65,6 +67,23 @@ final class ReceiverSettings {
         return readBytes(KEY_IDENTITY_SEED, 32);
     }
 
+    byte[] hapControllerIdentifier() {
+        return optionalBytes(KEY_HAP_CONTROLLER_IDENTIFIER);
+    }
+
+    byte[] hapControllerPublicKey() {
+        return optionalBytes(KEY_HAP_CONTROLLER_PUBLIC_KEY);
+    }
+
+    void saveHapController(byte[] identifier, byte[] publicKey) {
+        preferences.edit()
+                .putString(KEY_HAP_CONTROLLER_IDENTIFIER,
+                        Base64.encodeToString(identifier, Base64.NO_WRAP))
+                .putString(KEY_HAP_CONTROLLER_PUBLIC_KEY,
+                        Base64.encodeToString(publicKey, Base64.NO_WRAP))
+                .commit();
+    }
+
     private byte[] readBytes(String key, int length) {
         String stored = preferences.getString(key, null);
         if (stored != null) {
@@ -80,5 +99,17 @@ final class ReceiverSettings {
         }
         preferences.edit().putString(key, Base64.encodeToString(value, Base64.NO_WRAP)).commit();
         return value;
+    }
+
+    private byte[] optionalBytes(String key) {
+        String stored = preferences.getString(key, null);
+        if (stored == null) {
+            return null;
+        }
+        try {
+            return Base64.decode(stored, Base64.NO_WRAP);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
     }
 }

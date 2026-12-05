@@ -23,18 +23,22 @@ import java.util.Map;
 
 /** HAP Pair-Setup and Pair-Verify state machine for AirPlay 2. */
 final class HapPairing {
+    interface Store {
+        void save(byte[] identifier, byte[] publicKey);
+    }
+
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final String USERNAME = "Pair-Setup";
     private static final String PIN = "3939";
     private static final SRP6GroupParameters GROUP = SRP6StandardGroups.rfc5054_3072;
     private static final BigInteger N = GROUP.getN();
     private static final SecureRandom RANDOM = new SecureRandom();
-    private static byte[] savedControllerIdentifier;
-    private static byte[] savedControllerPublicKey;
-
     private final Ed25519PrivateKeyParameters identityPrivate;
     private final Ed25519PublicKeyParameters identityPublic;
     private final byte[] pairingIdentifier;
+    private final Store store;
+    private byte[] savedControllerIdentifier;
+    private byte[] savedControllerPublicKey;
 
     private SRP6Server srp;
     private byte[] salt;
@@ -47,10 +51,14 @@ final class HapPairing {
     private byte[] verifyKey;
     private byte[][] pendingSessionKeys;
 
-    HapPairing(byte[] identitySeed, String pairingIdentifier) {
+    HapPairing(byte[] identitySeed, String pairingIdentifier, byte[] savedIdentifier,
+            byte[] savedPublicKey, Store store) {
         identityPrivate = new Ed25519PrivateKeyParameters(identitySeed, 0);
         identityPublic = identityPrivate.generatePublicKey();
         this.pairingIdentifier = pairingIdentifier.getBytes(UTF8);
+        this.savedControllerIdentifier = copyIfValid(savedIdentifier);
+        this.savedControllerPublicKey = copyIfValid(savedPublicKey);
+        this.store = store;
     }
 
     byte[] handlePairSetup(byte[] body) {
@@ -141,9 +149,10 @@ final class HapPairing {
         if (identifier == null || publicKey == null || publicKey.length != 32) {
             return HapTlv8.withError(6, 2);
         }
-        synchronized (HapPairing.class) {
-            savedControllerIdentifier = identifier.clone();
-            savedControllerPublicKey = publicKey.clone();
+        savedControllerIdentifier = identifier.clone();
+        savedControllerPublicKey = publicKey.clone();
+        if (store != null) {
+            store.save(savedControllerIdentifier, savedControllerPublicKey);
         }
         byte[] signKey = HapCrypto.hkdf(srpKey, "Pair-Setup-Accessory-Sign-Salt",
                 "Pair-Setup-Accessory-Sign-Info", 32);
@@ -268,5 +277,9 @@ final class HapPairing {
             result[index] = (byte) (first[index] ^ second[index]);
         }
         return result;
+    }
+
+    private static byte[] copyIfValid(byte[] value) {
+        return value == null || value.length == 0 ? null : value.clone();
     }
 }

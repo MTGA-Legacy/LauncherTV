@@ -20,6 +20,10 @@ import java.util.Map;
  */
 public final class AirPlayServer {
 
+    public interface PairingStore {
+        void save(byte[] identifier, byte[] publicKey);
+    }
+
     private static final String TAG = "AirPlayServer";
     private static final Charset ASCII = Charset.forName("US-ASCII");
     private static final int MAXIMUM_CONNECTIONS = 16;
@@ -28,6 +32,9 @@ public final class AirPlayServer {
     private final ReceiverListener listener;
     private final byte[] airPlayTxtRecord;
     private final byte[] raopTxtRecord;
+    private final PairingStore pairingStore;
+    private final byte[] controllerIdentifier;
+    private final byte[] controllerPublicKey;
 
     private ServerSocket serverSocket;
     private Thread acceptThread;
@@ -40,10 +47,18 @@ public final class AirPlayServer {
     private final Object audioLock = new Object();
 
     public AirPlayServer(ReceiverConfiguration configuration, ReceiverListener listener) {
+        this(configuration, listener, null, null, null);
+    }
+
+    public AirPlayServer(ReceiverConfiguration configuration, ReceiverListener listener,
+            byte[] controllerIdentifier, byte[] controllerPublicKey, PairingStore pairingStore) {
         this.configuration = configuration;
         this.listener = listener;
+        this.pairingStore = pairingStore;
         airPlayTxtRecord = MulticastDnsResponder.encodeTxtRecord(configuration.airPlayTxt());
         raopTxtRecord = MulticastDnsResponder.encodeTxtRecord(configuration.raopTxt());
+        this.controllerIdentifier = controllerIdentifier;
+        this.controllerPublicKey = controllerPublicKey;
     }
 
     public byte[] airPlayTxtRecord() {
@@ -161,7 +176,13 @@ public final class AirPlayServer {
         final org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay fairPlay =
                 new org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay();
         final HapPairing hapPairing = new HapPairing(configuration.identitySeed,
-                configuration.pairingIdentifier());
+                configuration.pairingIdentifier(), controllerIdentifier, controllerPublicKey,
+                pairingStore == null ? null : new HapPairing.Store() {
+                    @Override
+                    public void save(byte[] identifier, byte[] publicKey) {
+                        pairingStore.save(identifier, publicKey);
+                    }
+                });
 
         byte[] sessionKey;
         byte[] audioInitializationVector;
