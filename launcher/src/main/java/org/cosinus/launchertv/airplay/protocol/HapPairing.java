@@ -113,7 +113,11 @@ final class HapPairing {
         return transientPairing && srpKey != null ? srpKey.clone() : null;
     }
 
-    /** Event channel keys use the same pair-verify secret with the Events HKDF labels. */
+    /**
+     * Event channel keys from the receiver's point of view. The server stores
+     * the outgoing key first and the incoming key second, matching the control
+     * channel handoff in {@link AirPlayServer.Connection}.
+     */
     synchronized byte[][] eventSessionKeys() {
         byte[] secret = verifySharedSecret;
         if (secret == null && transientPairing) {
@@ -123,8 +127,10 @@ final class HapPairing {
             return null;
         }
         return new byte[][]{
-                HapCrypto.hkdf(secret, "Events-Salt", "Events-Read-Encryption-Key", 32),
-                HapCrypto.hkdf(secret, "Events-Salt", "Events-Write-Encryption-Key", 32)
+                // Receiver -> sender (our write direction).
+                HapCrypto.hkdf(secret, "Events-Salt", "Events-Write-Encryption-Key", 32),
+                // Sender -> receiver (our read direction).
+                HapCrypto.hkdf(secret, "Events-Salt", "Events-Read-Encryption-Key", 32)
         };
     }
 
