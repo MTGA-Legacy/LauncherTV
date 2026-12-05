@@ -86,16 +86,51 @@ final class MirrorStreamReceiver {
     }
 
     private void receive() throws Exception {
-        Socket socket = serverSocket.accept();
-        connection = socket;
-        socket.setTcpNoDelay(true);
-        socket.setReceiveBufferSize(1024 * 1024);
-        ReceiverLog.i(TAG, "Mirroring connection from " + socket.getInetAddress().getHostAddress());
+        while (running) {
+            Socket socket = serverSocket.accept();
+            Socket previous = connection;
+            connection = socket;
+            if (previous != null && previous != socket) {
+                try {
+                    previous.close();
+                } catch (IOException ignored) {
+                }
+            }
+            socket.setTcpNoDelay(true);
+            socket.setReceiveBufferSize(1024 * 1024);
+            ReceiverLog.i(TAG, "Mirroring connection from " + socket.getInetAddress().getHostAddress());
+            final Socket accepted = socket;
+            Thread reader = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        receiveConnection(accepted);
+                    } catch (Exception error) {
+                        if (running && connection == accepted) {
+                            ReceiverLog.w(TAG, "Mirroring connection ended: " + error);
+                        }
+                    } finally {
+                        if (connection == accepted) {
+                            connection = null;
+                        }
+                        try {
+                            accepted.close();
+                        } catch (IOException ignored) {
+                        }
+                    }
+                }
+            }, "MirrorStreamData");
+            reader.setPriority(Thread.MAX_PRIORITY - 1);
+            reader.start();
+        }
+    }
+
+    private void receiveConnection(Socket socket) throws Exception {
         DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(socket.getInputStream(), 256 * 1024));
         byte[] header = new byte[HEADER_SIZE];
         long lastReport = System.currentTimeMillis();
 
-        while (running) {
+        while (running && connection == socket) {
             try {
                 in.readFully(header);
             } catch (EOFException | SocketException end) {
@@ -109,6 +144,9 @@ final class MirrorStreamReceiver {
             }
             byte[] payload = new byte[payloadSize];
             in.readFully(payload);
+            if (!running || connection != socket) {
+                return;
+            }
             bytesReceived += HEADER_SIZE + payloadSize;
 
             switch (payloadType) {
