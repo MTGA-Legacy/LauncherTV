@@ -59,6 +59,9 @@ public final class LelinkReceiver {
 		void onStop();
 		void onSeek(long seconds);
 		void onVolume(int volume);
+		int getVolume();
+		/** Current position/duration/state in Lelink text-parameter form. */
+		String getPlaybackInfo();
 		void onMirrorConfig(byte[] sps, byte[] pps, int width, int height);
 		void onMirrorFrame(byte[] frame, boolean keyFrame, int width, int height);
 		void onMirrorStopped();
@@ -346,7 +349,13 @@ public final class LelinkReceiver {
 				if (values.containsKey("volume")) {
 					callback.onVolume(parseVolume(values.get("volume")));
 				}
-				writeResponse(socket, 200, "text/parameters", "duration: 0\r\nposition: 0\r\n".getBytes(UTF8));
+					writeResponse(socket, 200, "text/parameters", callback.getPlaybackInfo().getBytes(UTF8));
+				} else if ("/add_volume".equals(path) || "/volume_up".equals(path)) {
+					callback.onVolume(Math.min(100, callback.getVolume() + 5));
+					writeResponse(socket, 200, "text/parameters", callback.getPlaybackInfo().getBytes(UTF8));
+				} else if ("/sub_volume".equals(path) || "/volume_down".equals(path)) {
+					callback.onVolume(Math.max(0, callback.getVolume() - 5));
+					writeResponse(socket, 200, "text/parameters", callback.getPlaybackInfo().getBytes(UTF8));
 			} else if ("/ping".equals(path) || "/info".equals(path)) {
 				writeResponse(socket, 200, "text/parameters", new byte[0]);
 			} else if ("/heartbat".equals(path) || "/feedback".equals(path)

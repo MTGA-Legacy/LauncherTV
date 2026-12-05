@@ -301,6 +301,7 @@ public final class AirPlayServer {
         byte[] sessionKey;
         byte[] audioInitializationVector;
         TimingClient timingClient;
+        TimingResponder timingResponder;
         MirrorStreamReceiver mirrorReceiver;
         AudioStreamReceiver audioReceiver;
         BufferedAudioStreamReceiver bufferedAudioReceiver;
@@ -416,6 +417,10 @@ public final class AirPlayServer {
             if (timingClient != null) {
                 timingClient.stop();
                 timingClient = null;
+            }
+            if (timingResponder != null) {
+                timingResponder.stop();
+                timingResponder = null;
             }
             return any;
         }
@@ -651,7 +656,11 @@ public final class AirPlayServer {
                     anchorRtpTime = longValue(body.get("rtpTime"));
                     anchorNetworkTimeSeconds = longValue(body.get("networkTimeSecs"));
                     anchorNetworkTimeFraction = longValue(body.get("networkTimeFrac"));
-                    anchorNetworkTimeId = longValue(body.get("networkTimeId"));
+                    Object timelineId = body.get("networkTimeTimelineID");
+                    if (timelineId == null) {
+                        timelineId = body.get("networkTimeId");
+                    }
+                    anchorNetworkTimeId = longValue(timelineId);
                 }
                 ReceiverLog.i(TAG, "AirPlay SETRATEANCHORTIME rate=" + anchorRate
                         + " rtpTime=" + anchorRtpTime + " networkTime="
@@ -823,7 +832,13 @@ public final class AirPlayServer {
                 response.header("X-Apple-RequestReceivedTimestamp",
                         Long.toString(System.nanoTime() / 1000000L));
                 response.header("X-Apple-ProcessingTime", "1");
-                reply.put("timingPort", 0L);
+                synchronized (this) {
+                    if (timingResponder == null) {
+                        timingResponder = new TimingResponder();
+                        timingResponder.start();
+                    }
+                    reply.put("timingPort", (long) timingResponder.localPort());
+                }
                 Map<String, Object> peer = timingPeerInfo();
                 reply.put("timingPeerInfo", peer);
                 List<Object> peers = new ArrayList<>();
@@ -1052,6 +1067,11 @@ public final class AirPlayServer {
             addresses.add(socket.getLocalAddress().getHostAddress());
             peer.put("Addresses", addresses);
             peer.put("SupportsClockPortMatchingOverride", Boolean.TRUE);
+            Map<String, Object> clockPorts = new LinkedHashMap<>();
+            if (timingResponder != null) {
+                clockPorts.put(Long.toString(clockIdentifier()), (long) timingResponder.localPort());
+            }
+            peer.put("ClockPorts", clockPorts);
             return peer;
         }
 

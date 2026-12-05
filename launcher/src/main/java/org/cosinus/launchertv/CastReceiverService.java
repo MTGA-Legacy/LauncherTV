@@ -263,6 +263,29 @@ public class CastReceiverService extends Service {
 				notifyEventChange("RenderingControl");
 			}
 
+				@Override
+				public int getVolume() {
+					return volume;
+				}
+
+				@Override
+				public String getPlaybackInfo() {
+					long position;
+					long duration;
+					String state;
+					int currentVolume;
+					synchronized (stateLock) {
+						position = getPositionMsLocked();
+						duration = durationMs;
+						state = transportState;
+						currentVolume = volume;
+					}
+					return "duration: " + formatTime(duration) + "\r\n"
+							+ "position: " + formatTime(position) + "\r\n"
+							+ "state: " + state.toLowerCase(Locale.US) + "\r\n"
+							+ "volume: " + currentVolume + "\r\n";
+				}
+
 			@Override
 			public void onMirrorConfig(byte[] sps, byte[] pps, int width, int height) {
 				AirPlayReceiverService receiver = AirPlayReceiverService.instance();

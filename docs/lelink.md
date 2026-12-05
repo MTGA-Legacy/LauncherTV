@@ -12,7 +12,8 @@ MTGA LauncherTV 现在内置 Lelink v1 接收层，代码位于
   以及 `User-Agent`、`Referer`、`Cookie` 等请求头会随 URL 传给 API19 `MediaPlayer`；
 - 发现同时兼容 UDP `25353` PTBL 和 `_leboremote._tcp.local` mDNS；
 - 能力探测兼容：`/lelink-player-info`、`/lelink-playinfo`、`/lelink-info`、`/playback-info`；
-- 播放控制：`/rate`、`/scrub`、`/stop`、`/app_stop_url`、`/close_cast`；
+- 播放控制：`/rate`、`/scrub`、`/stop`、`/app_stop_url`、`/close_cast`，以及 `/add_volume`、`/sub_volume`、`/volume_up`、`/volume_down`；
+- `/scrub`、音量控制和 `/playback-info` 会返回当前播放位置、时长、状态和音量，供发送端更新进度条；
 - `/reverse` 长连接事件通道：101 升级后持续发送 ready 状态；`/scrub` 同时接受查询参数和正文参数；
 - Lelink v1 镜像：RTSP `GET`、`SETUP`、`RECORD`、`TEARDOWN` 和私有 128 字节帧头；收到 `stream-time` 时会按 HappyCast v1 规则解密 IDR 帧，并统一转换为 Annex-B H.264；
 - H.264 SPS/PPS 配置、Annex-B 帧和 API19 `MediaCodec` 解码；
