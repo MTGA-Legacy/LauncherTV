@@ -94,14 +94,16 @@ final class BufferedAudioStreamReceiver {
             dataSocket = socket;
             DataInputStream input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
             while (running) {
-                int low;
+                int high;
                 try {
-                    low = input.readUnsignedByte();
+                    high = input.readUnsignedByte();
                 } catch (EOFException end) {
                     break;
                 }
-                int high = input.readUnsignedByte();
-                int framedLength = (low << 8) | high;
+                int low = input.readUnsignedByte();
+                // Buffered AirPlay frames use a two-byte big-endian length
+                // prefix. The count includes those two prefix bytes.
+                int framedLength = (high << 8) | low;
                 int packetLength = framedLength - 2;
                 if (packetLength < 12 || packetLength > MAXIMUM_PACKET) {
                     throw new IOException("Invalid buffered RTP frame length " + framedLength);
@@ -128,7 +130,10 @@ final class BufferedAudioStreamReceiver {
 
     private void deliver(byte[] packet) {
         if (discardThroughSequence >= 0 && packet.length >= 4) {
-            int sequence = ((packet[1] & 0xff) << 16) | ((packet[2] & 0xff) << 8)
+            // Type 103 uses a 24-bit wire sequence: the payload type occupies
+            // the high 7 bits of the RTP second byte and the marker bit is not
+            // part of the sequence number.
+            int sequence = ((packet[1] & 0x7f) << 16) | ((packet[2] & 0xff) << 8)
                     | (packet[3] & 0xff);
             int distance = (sequence - discardThroughSequence) & 0xFFFFFF;
             if (distance == 0 || distance > 0x800000) {
