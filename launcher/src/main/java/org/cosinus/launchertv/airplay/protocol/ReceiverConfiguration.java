@@ -15,11 +15,12 @@ public final class ReceiverConfiguration {
      * transient pairing, modern AudioStreamConnection setup (59), and
      * MediaDataControl reports (60).
      *
-     * Screen multi-codec/HEVC (42) and RFC2198 redundancy (61) stay disabled because the
-     * API 19 renderer does not decode HEVC and buffered streams do not yet strip redundancy.
+     * Screen multi-codec/HEVC (42) stays disabled because the API 19 renderer does not decode
+     * HEVC. RFC2198 redundancy (61) is enabled; the realtime RTP receiver strips the clear
+     * redundancy headers before decrypting and forwards the primary frame.
      */
-    public static final long FEATURES = 0x180143405A7FFEE7L;
-    public static final String FEATURES_TEXT = "0x5A7FFEE7,0x18014340";
+    public static final long FEATURES = 0x380143405A7FFEE7L;
+    public static final String FEATURES_TEXT = "0x5A7FFEE7,0x38014340";
     public static final String MODEL = "AppleTV3,2";
     public static final String SOURCE_VERSION = "220.68";
 

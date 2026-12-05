@@ -272,6 +272,18 @@ final class AudioStreamReceiver {
             return;
         }
         int payloadLength = length - 12;
+        byte[] redundancyHeader = null;
+        boolean redundant = (packet[offset + 1] & 0x7f) == 0x61;
+        if (redundant) {
+            int headerLength = rfc2198HeaderLength(packet, offset + 12, payloadLength);
+            if (headerLength < 0) {
+                return;
+            }
+            redundancyHeader = new byte[headerLength];
+            System.arraycopy(packet, offset + 12, redundancyHeader, 0, headerLength);
+            payloadLength -= headerLength;
+        }
+        int payloadOffset = offset + 12 + (redundancyHeader == null ? 0 : redundancyHeader.length);
         byte[] tag = null;
         byte[] nonce = null;
         byte[] aad = null;
@@ -284,12 +296,12 @@ final class AudioStreamReceiver {
             nonce = new byte[8];
             aad = new byte[8];
             System.arraycopy(packet, offset + 4, aad, 0, aad.length);
-            System.arraycopy(packet, offset + 12 + payloadLength, tag, 0, tag.length);
-            System.arraycopy(packet, offset + 12 + payloadLength + tag.length, nonce, 0, nonce.length);
+            System.arraycopy(packet, payloadOffset + payloadLength, tag, 0, tag.length);
+            System.arraycopy(packet, payloadOffset + payloadLength + tag.length, nonce, 0, nonce.length);
         }
         byte[] payload = new byte[payloadLength];
-        System.arraycopy(packet, offset + 12, payload, 0, payload.length);
-        slots[slot] = new Packet(payload, tag, nonce, aad, (packet[offset + 1] & 0x7f) == 0x61);
+        System.arraycopy(packet, payloadOffset, payload, 0, payload.length);
+        slots[slot] = new Packet(payload, tag, nonce, aad, redundancyHeader);
         slotSequence[slot] = sequence;
         slotTimestamp[slot] = timestamp;
         if ((short) (sequence - highestSequence) > 0) {
@@ -378,32 +390,9 @@ final class AudioStreamReceiver {
             ReceiverLog.e(TAG, "Audio decryption failed", error);
             return;
         }
-        if (packet.redundant) {
-            int payloadOffset = 0;
-            int redundantBytes = 0;
-            int remainingHeaders = payload.length;
-            while (remainingHeaders > 0) {
-                int first = payload[payloadOffset] & 0xff;
-                if ((first & 0x80) == 0) {
-                    payloadOffset += 1;
-                    remainingHeaders -= 1;
-                    break;
-                }
-                if (remainingHeaders < 4) {
-                    return;
-                }
-                int blockLength = ((payload[payloadOffset + 2] & 0x03) << 8)
-                        | (payload[payloadOffset + 3] & 0xff);
-                redundantBytes += blockLength;
-                payloadOffset += 4;
-                remainingHeaders -= 4;
-            }
-            if (remainingHeaders < 0 || payloadOffset > payload.length
-                    || redundantBytes > payload.length - payloadOffset) {
-                return;
-            }
-            redundantBytes += payloadOffset;
-            if (redundantBytes >= payload.length) {
+        if (packet.redundancyHeader != null) {
+            int redundantBytes = rfc2198RedundantBytes(packet.redundancyHeader);
+            if (redundantBytes < 0 || redundantBytes >= payload.length) {
                 return;
             }
             byte[] current = new byte[payload.length - redundantBytes];
@@ -422,19 +411,68 @@ final class AudioStreamReceiver {
         listener.onAudioFrame(payload, timestamp);
     }
 
+    /**
+     * Returns the clear RFC 2198 header length. The redundant headers are not
+     * encrypted; only the concatenated redundant and primary audio payloads
+     * are protected by the selected RTP cipher.
+     */
+    private static int rfc2198HeaderLength(byte[] packet, int offset, int length) {
+        int position = 0;
+        while (position < length) {
+            int first = packet[offset + position] & 0xff;
+            if ((first & 0x80) != 0) {
+                if (length - position < 4) {
+                    return -1;
+                }
+                int blockLength = ((packet[offset + position + 2] & 0x03) << 8)
+                        | (packet[offset + position + 3] & 0xff);
+                if (blockLength == 0) {
+                    return -1;
+                }
+                position += 4;
+            } else {
+                return position + 1;
+            }
+        }
+        return -1;
+    }
+
+    /** Returns the number of older RFC 2198 blocks before the primary frame. */
+    private static int rfc2198RedundantBytes(byte[] header) {
+        int position = 0;
+        int total = 0;
+        while (position < header.length) {
+            int first = header[position] & 0xff;
+            if ((first & 0x80) == 0) {
+                return total;
+            }
+            if (header.length - position < 4) {
+                return -1;
+            }
+            int blockLength = ((header[position + 2] & 0x03) << 8)
+                    | (header[position + 3] & 0xff);
+            if (blockLength <= 0 || total > Integer.MAX_VALUE - blockLength) {
+                return -1;
+            }
+            total += blockLength;
+            position += 4;
+        }
+        return -1;
+    }
+
     private static final class Packet {
         final byte[] payload;
         final byte[] tag;
         final byte[] nonce;
         final byte[] aad;
-        final boolean redundant;
+        final byte[] redundancyHeader;
 
-        Packet(byte[] payload, byte[] tag, byte[] nonce, byte[] aad, boolean redundant) {
+        Packet(byte[] payload, byte[] tag, byte[] nonce, byte[] aad, byte[] redundancyHeader) {
             this.payload = payload;
             this.tag = tag;
             this.nonce = nonce;
             this.aad = aad;
-            this.redundant = redundant;
+            this.redundancyHeader = redundancyHeader;
         }
     }
 }

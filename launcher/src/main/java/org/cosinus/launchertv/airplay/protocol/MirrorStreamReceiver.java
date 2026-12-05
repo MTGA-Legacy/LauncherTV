@@ -212,6 +212,10 @@ final class MirrorStreamReceiver {
             ReceiverLog.d(TAG, "Parameter packet without payload, option 0x" + Integer.toHexString(payloadOption));
             return;
         }
+        if ((payload[0] & 0xFF) != 1 || (payload[5] & 0x1F) != 1) {
+            ReceiverLog.w(TAG, "Unsupported AVC configuration record");
+            return;
+        }
         // avcC layout: version, profile, compatibility, level, length size, SPS count, SPS length, SPS,
         // PPS count, PPS length, PPS.
         int spsLength = ((payload[6] & 0xFF) << 8) | (payload[7] & 0xFF);
@@ -222,6 +226,10 @@ final class MirrorStreamReceiver {
         byte[] sps = new byte[spsLength];
         System.arraycopy(payload, 8, sps, 0, spsLength);
         int ppsOffset = 8 + spsLength + 1;
+        if ((payload[ppsOffset - 1] & 0xFF) != 1 || ppsOffset + 2 > payload.length) {
+            ReceiverLog.w(TAG, "AVC configuration has no single PPS");
+            return;
+        }
         int ppsLength = ((payload[ppsOffset] & 0xFF) << 8) | (payload[ppsOffset + 1] & 0xFF);
         if (ppsOffset + 2 + ppsLength > payload.length) {
             ReceiverLog.w(TAG, "Malformed PPS in parameter packet");
@@ -229,6 +237,18 @@ final class MirrorStreamReceiver {
         }
         byte[] pps = new byte[ppsLength];
         System.arraycopy(payload, ppsOffset + 2, pps, 0, ppsLength);
+        int recordEnd = ppsOffset + 2 + ppsLength;
+        if (payload.length > recordEnd) {
+            int remaining = payload.length - recordEnd;
+            boolean appleTrailer = remaining == 4
+                    && payload[recordEnd] == 0x02
+                    && payload[recordEnd + 1] == 0x00
+                    && payload[recordEnd + 2] == 0x00
+                    && payload[recordEnd + 3] == 0x00;
+            if (!appleTrailer) {
+                ReceiverLog.w(TAG, "Ignoring " + remaining + " unexpected AVC configuration bytes");
+            }
+        }
 
         int width = (int) Float.intBitsToFloat(readIntLittleEndian(header, 56));
         int height = (int) Float.intBitsToFloat(readIntLittleEndian(header, 60));

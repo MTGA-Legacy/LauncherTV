@@ -49,8 +49,8 @@ AirPlay URL 视频使用同一个 `CastPlaybackActivity` 播放器，支持 `POS
 AirPlay 2 原生音频会读取 `streams[].shk`，按 RTP 时间戳和 SSRC 作为 AAD，解密负载后的
 ChaCha20-Poly1305 音频包；`type=103` buffered 音频通过 TCP 长度帧接收，并在发送端关闭后
 继续监听同一数据端口，允许切歌、跳转或 Wi-Fi 重连恢复音频；旧 AirPlay 1
-音频继续使用 FairPlay 派生的 AES-CBC 路径。实时 RTP 也兼容 RFC2198 冗余 payload type `97`，
-解密后丢弃冗余旧帧，仅把当前帧送入解码器。
+音频继续使用 FairPlay 派生的 AES-CBC 路径。实时 RTP 兼容 RFC2198 冗余 payload type `97`，
+会先保留明文冗余头，再解密拼接的音频负载，最后丢弃冗余旧帧，仅把当前帧送入解码器。
 会话 SETUP 会返回独立的 event TCP 端口，服务接受 RECORD 和后续事件连接。真实 Apple
 设备联调仍是发布前验证项；事件连接使用配对后的 `Events-Salt` HomeKit 帧密钥，并对
 建立连接后主动发送 `updateInfo`，随后对收到的 RTSP 事件请求返回 200 响应。`/command` 中的播放/暂停命令会控制原生音频流，
