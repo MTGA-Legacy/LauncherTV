@@ -10,9 +10,15 @@ public final class ReceiverConfiguration {
      * AirPlay feature bits, as advertised by UxPlay: URL video, photo, screen mirroring, audio,
      * legacy pairing (bit 27) and FairPlay SAP v2.5. HLS URL playback is not advertised.
      */
-    /** Legacy media bits plus CoreUtils, HomeKit and transient AirPlay 2 pairing bits. */
-    public static final long FEATURES = 0x000140405A7FFEE7L;
-    public static final String FEATURES_TEXT = "0x5A7FFEE7,0x14040";
+    /**
+     * Legacy media bits plus buffered audio (40), PTP timing (41), CoreUtils, HomeKit,
+     * transient pairing and modern AudioStreamConnection setup (59).
+     *
+     * Screen multi-codec/HEVC (42) and RFC2198 redundancy (61) stay disabled because the
+     * API 19 renderer does not decode HEVC and buffered streams do not yet strip redundancy.
+     */
+    public static final long FEATURES = 0x080143405A7FFEE7L;
+    public static final String FEATURES_TEXT = "0x5A7FFEE7,0x8014340";
     public static final String MODEL = "AppleTV3,2";
     public static final String SOURCE_VERSION = "220.68";
 
