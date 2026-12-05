@@ -24,6 +24,15 @@ final class HapCrypto {
         return output;
     }
 
+    /** Derives the optional AirPlay 2 MediaDataControl direction keys. */
+    static byte[][] mediaDataControlKeys(byte[] sharedSecret, long seed) {
+        String salt = "DataStream-Salt" + MediaKeys.unsignedDecimal(seed);
+        return new byte[][]{
+                hkdf(sharedSecret, salt, "DataStream-Output-Encryption-Key", 32),
+                hkdf(sharedSecret, salt, "DataStream-Input-Encryption-Key", 32)
+        };
+    }
+
     static byte[] nonce(String tag) {
         byte[] nonce = new byte[12];
         byte[] text = tag.getBytes(UTF8);

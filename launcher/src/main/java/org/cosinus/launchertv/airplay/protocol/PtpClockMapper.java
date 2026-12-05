@@ -11,6 +11,21 @@ final class PtpClockMapper {
     private long localOffsetNanos;
     private long lastSampleLocalNanos;
 
+    /**
+     * Selects the timeline announced on the AirPlay event channel. The next
+     * matching RTCP announce establishes a fresh one-way mapping; an old
+     * timeline is never reused across a sender clock transition.
+     */
+    synchronized void updateTimeline(long identity) {
+        if (identity == 0 || (valid && clockIdentity == identity)) {
+            return;
+        }
+        clockIdentity = identity;
+        valid = false;
+        localOffsetNanos = 0;
+        lastSampleLocalNanos = 0;
+    }
+
     /** One-way receive timing is approximate; callers must verify the matching clock identity. */
     synchronized void observe(long identity, long senderPtpNanos, long localReceiveNanos) {
         if (senderPtpNanos < 0) {
