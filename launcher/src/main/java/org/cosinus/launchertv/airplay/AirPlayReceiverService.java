@@ -562,8 +562,8 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
     }
 
     @Override
-    public void onAudioRateAnchor(float rate, long rtpTimestamp) {
-        audioRenderer.setRateAnchor(rate, rtpTimestamp);
+    public void onAudioRateAnchor(float rate, long rtpTimestamp, long localMonotonicNanos) {
+        audioRenderer.setRateAnchor(rate, rtpTimestamp, localMonotonicNanos);
     }
 
     @Override

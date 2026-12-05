@@ -19,6 +19,7 @@ final class AudioStreamReceiver {
 
     private final MediaKeys.AudioDecryptor decryptor;
     private final ReceiverListener listener;
+    private final PtpClockMapper ptpClockMapper;
     private final InetAddress clientAddress;
     private final int clientControlPort;
     /** How many packets may queue behind a missing one before it is given up. */
@@ -47,9 +48,11 @@ final class AudioStreamReceiver {
     private long lastPtpAnnounceLogNanos;
 
     AudioStreamReceiver(MediaKeys.AudioDecryptor decryptor, ReceiverListener listener,
-                        InetAddress clientAddress, int clientControlPort, int reorderWindow) throws IOException {
+                        InetAddress clientAddress, int clientControlPort, int reorderWindow,
+                        PtpClockMapper ptpClockMapper) throws IOException {
         this.decryptor = decryptor;
         this.listener = listener;
+        this.ptpClockMapper = ptpClockMapper;
         this.clientAddress = clientAddress;
         this.clientControlPort = clientControlPort;
         this.reorderWindow = reorderWindow;
@@ -136,6 +139,7 @@ final class AudioStreamReceiver {
                 if (running) ReceiverLog.w(TAG, "Receive failed: " + error);
                 continue;
             }
+            long packetReceivedNanos = System.nanoTime();
             int length = packet.getLength();
             if (length < 12) {
                 continue;
@@ -144,7 +148,9 @@ final class AudioStreamReceiver {
             int type = packetType & 0x7F;
             if (control) {
                 if (packetType == 0xD7) {
-                    receivePtpAnnounce(buffer, length);
+                    if (clientAddress.equals(packet.getAddress())) {
+                        receivePtpAnnounce(buffer, length, packetReceivedNanos);
+                    }
                 } else if (type == 0x56 && length >= 16) {
                     // Resent packet: the original RTP packet follows a 4-byte header.
                     enqueue(buffer, 4, length - 4);
@@ -160,7 +166,7 @@ final class AudioStreamReceiver {
     }
 
     /** Reads the AirPlay PTP time announcement for clock diagnostics. */
-    private void receivePtpAnnounce(byte[] packet, int length) {
+    private void receivePtpAnnounce(byte[] packet, int length, long localReceiveNanos) {
         if (length < 28 || ((packet[0] & 0xC0) != 0x80)) {
             return;
         }
@@ -172,7 +178,9 @@ final class AudioStreamReceiver {
         long senderRtpTimestamp = readUnsignedInt(packet, 4);
         long senderPtpNanos = readLong(packet, 8);
         long playAtRtpTimestamp = readUnsignedInt(packet, 16);
-        long now = System.nanoTime();
+        long clockIdentity = readLong(packet, 20);
+        ptpClockMapper.observe(clockIdentity, senderPtpNanos, localReceiveNanos);
+        long now = localReceiveNanos;
         if (lastPtpAnnounceLogNanos == 0 || now - lastPtpAnnounceLogNanos >= 5000000000L) {
             lastPtpAnnounceLogNanos = now;
             ReceiverLog.i(TAG, "AirPlay PTP announce: senderRtp=" + senderRtpTimestamp

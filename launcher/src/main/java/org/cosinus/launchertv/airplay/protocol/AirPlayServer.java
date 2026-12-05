@@ -305,6 +305,7 @@ public final class AirPlayServer {
         long anchorNetworkTimeSeconds;
         long anchorNetworkTimeFraction;
         long anchorNetworkTimeId;
+        final PtpClockMapper ptpClockMapper = new PtpClockMapper();
         volatile boolean closed;
 
         Connection(Socket socket) {
@@ -694,7 +695,12 @@ public final class AirPlayServer {
                         + " rtpTime=" + anchorRtpTime + " networkTime="
                         + anchorNetworkTimeSeconds + "." + anchorNetworkTimeFraction);
                 if (anchorRate == 0L || anchorRate == 1L) {
-                    listener.onAudioRateAnchor((float) anchorRate, anchorRtpTime);
+                    Long mappedTime = ptpClockMapper.toLocalMonotonicNanos(anchorNetworkTimeId,
+                            anchorNetworkTimeSeconds, anchorNetworkTimeFraction);
+                    long localAnchorNanos = mappedTime != null ? mappedTime : System.nanoTime();
+                    listener.onAudioRateAnchor((float) anchorRate, anchorRtpTime, localAnchorNanos);
+                    ReceiverLog.i(TAG, "AirPlay audio anchor uses "
+                            + (mappedTime != null ? "PTP estimate" : "RTSP arrival fallback"));
                 }
             } catch (RuntimeException error) {
                 ReceiverLog.w(TAG, "Ignoring malformed AirPlay SETRATEANCHORTIME body", error);
@@ -1027,7 +1033,7 @@ public final class AirPlayServer {
                                 replyStream.put("audioBufferSize", audioBufferSize);
                             } else {
                                 audioReceiver = new AudioStreamReceiver(decryptor, listener, socket.getInetAddress(),
-                                        clientControlPort, reorderWindow);
+                                        clientControlPort, reorderWindow, ptpClockMapper);
                                 activateAudioReceiver(audioReceiver);
                                 audioReceiver.start();
                                 replyStream.put("dataPort", (long) audioReceiver.dataPort());

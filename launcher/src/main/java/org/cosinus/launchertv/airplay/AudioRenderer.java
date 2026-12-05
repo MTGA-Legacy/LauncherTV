@@ -138,13 +138,13 @@ final class AudioRenderer {
         }
     }
 
-    /** Anchors RTP sample time to the local monotonic clock supplied at the RTSP rate command. */
-    void setRateAnchor(float rate, long rtpTimestamp) {
+    /** Anchors RTP sample time to a local monotonic playback time. */
+    void setRateAnchor(float rate, long rtpTimestamp, long localMonotonicNanos) {
         if (rate == 0.0f) {
             setPlaying(false);
             return;
         }
-        timelineAnchor = new PlaybackAnchor(rtpTimestamp & 0xFFFFFFFFL, System.nanoTime());
+        timelineAnchor = new PlaybackAnchor(rtpTimestamp & 0xFFFFFFFFL, localMonotonicNanos);
         queue.clear();
         paused = false;
     }
