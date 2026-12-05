@@ -537,7 +537,17 @@ public final class AirPlayServer {
                 // the receiver then accepts the next framed packet as the new head.
                 synchronized (this) {
                     if (bufferedAudioReceiver != null) {
-                        bufferedAudioReceiver.flush(bufferedFlushSequence(request));
+                        int sequence = bufferedFlushSequence(request);
+                        if (sequence >= 0) {
+                            bufferedAudioReceiver.flush(sequence);
+                        } else {
+                            long timestamp = bufferedFlushTimestamp(request);
+                            if (timestamp >= 0) {
+                                bufferedAudioReceiver.flushTimestamp(timestamp);
+                            } else {
+                                bufferedAudioReceiver.flush();
+                            }
+                        }
                     }
                 }
                 listener.onAudioFlush();
@@ -1189,6 +1199,21 @@ public final class AirPlayServer {
                     } catch (NumberFormatException ignored) {
                         // Fall through to an unbounded flush.
                     }
+                }
+            }
+            return -1;
+        }
+
+        private long bufferedFlushTimestamp(ControlMessage request) {
+            if (request.body.length > 0) {
+                try {
+                    Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
+                    Object value = body.get("flushUntilTS");
+                    if (value instanceof Number) {
+                        return ((Number) value).longValue() & 0xFFFFFFFFL;
+                    }
+                } catch (RuntimeException error) {
+                    ReceiverLog.d(TAG, "Ignoring malformed buffered flush timestamp");
                 }
             }
             return -1;

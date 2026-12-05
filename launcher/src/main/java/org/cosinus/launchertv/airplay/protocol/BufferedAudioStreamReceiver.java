@@ -23,6 +23,7 @@ final class BufferedAudioStreamReceiver {
     private volatile boolean running;
     private volatile Socket dataSocket;
     private volatile int discardThroughSequence = -1;
+    private volatile long discardThroughTimestamp = -1;
     private long packetsReceived;
 
     BufferedAudioStreamReceiver(MediaKeys.AudioDecryptor decryptor, ReceiverListener listener) throws IOException {
@@ -85,7 +86,14 @@ final class BufferedAudioStreamReceiver {
 
     void flush(int sequence) {
         discardThroughSequence = sequence;
+        discardThroughTimestamp = -1;
         ReceiverLog.d(TAG, "Buffered audio flush through sequence " + sequence);
+    }
+
+    void flushTimestamp(long timestamp) {
+        discardThroughSequence = -1;
+        discardThroughTimestamp = timestamp & 0xFFFFFFFFL;
+        ReceiverLog.d(TAG, "Buffered audio flush through timestamp " + discardThroughTimestamp);
     }
 
     private void receive() {
@@ -140,6 +148,15 @@ final class BufferedAudioStreamReceiver {
                 return;
             }
             discardThroughSequence = -1;
+        }
+        if (discardThroughTimestamp >= 0 && packet.length >= 8) {
+            long timestamp = ((packet[4] & 0xffL) << 24) | ((packet[5] & 0xffL) << 16)
+                    | ((packet[6] & 0xffL) << 8) | (packet[7] & 0xffL);
+            long distance = (timestamp - discardThroughTimestamp) & 0xFFFFFFFFL;
+            if (distance == 0 || distance > 0x80000000L) {
+                return;
+            }
+            discardThroughTimestamp = -1;
         }
         int payloadLength = packet.length - 12;
         byte[] tag = null;
