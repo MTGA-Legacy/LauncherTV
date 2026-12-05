@@ -597,14 +597,19 @@ public final class AirPlayServer {
                 }
             } else if (method.equals("OPTIONS")) {
                 response.header("Public", "SETUP, RECORD, FLUSH, FLUSHBUFFERED, TEARDOWN, OPTIONS, "
-                        + "GET_PARAMETER, SET_PARAMETER, SETPEERS, SETPEERSX, SETRATEANCHORTIME, "
+                        + "GET_PARAMETER, SET_PARAMETER, SETPEERS, SETPEERSX, SETRATE, GETANCHOR, "
+                        + "SETRATEANCHORTIME, "
                         + "SETMAGICCOOKIE");
             } else if (method.equals("SETPEERS")) {
                 handleSetPeers(request, false);
             } else if (method.equals("SETPEERSX")) {
                 handleSetPeers(request, true);
+            } else if (method.equals("SETRATE")) {
+                handleSetRate(request, response);
+            } else if (method.equals("GETANCHOR")) {
+                handleGetAnchor(response);
             } else if (method.equals("SETRATEANCHORTIME")) {
-                handleSetRateAnchorTime(request);
+                handleSetRateAnchorTime(request, response);
             } else if (method.equals("SETUP")) {
                 setup(request, response);
             } else if (method.equals("RECORD")) {
@@ -795,12 +800,13 @@ public final class AirPlayServer {
         }
 
         /** Applies the PTP rate/anchor metadata used by buffered AirPlay 2 senders. */
-        private void handleSetRateAnchorTime(ControlMessage request) {
+        private void handleSetRateAnchorTime(ControlMessage request, ControlMessage.Response response) {
             if (request.body.length == 0) {
                 return;
             }
             try {
                 Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
+                Map<String, Object> bufferedAnchor = null;
                 synchronized (this) {
                     anchorRate = longValue(body.get("rate"));
                     anchorRtpTime = longValue(body.get("rtpTime"));
@@ -811,6 +817,13 @@ public final class AirPlayServer {
                         timelineId = body.get("networkTimeId");
                     }
                     anchorNetworkTimeId = longValue(timelineId);
+                    if (bufferedAudioReceiver != null && (anchorRate == 0L || anchorRate == 1L)) {
+                        bufferedAnchor = bufferedAudioReceiver.setRateAnchor(anchorRtpTime, anchorNetworkTimeSeconds,
+                                anchorNetworkTimeFraction, anchorNetworkTimeId, (int) anchorRate);
+                    }
+                }
+                if (bufferedAnchor != null) {
+                    response.body("application/x-apple-binary-plist", BinaryPropertyList.write(bufferedAnchor));
                 }
                 ReceiverLog.i(TAG, "AirPlay SETRATEANCHORTIME rate=" + anchorRate
                         + " rtpTime=" + anchorRtpTime + " networkTime="
@@ -825,6 +838,41 @@ public final class AirPlayServer {
                 }
             } catch (RuntimeException error) {
                 ReceiverLog.w(TAG, "Ignoring malformed AirPlay SETRATEANCHORTIME body", error);
+            }
+        }
+
+        /** Handles the buffered audio clock handshake used by newer Apple senders. */
+        private void handleSetRate(ControlMessage request, ControlMessage.Response response) {
+            Map<String, Object> body = request.body.length == 0
+                    ? new LinkedHashMap<String, Object>()
+                    : BinaryPropertyList.parseDictionary(request.body);
+            int rate = longValue(body.get("rate")) == 0L ? 0 : 1;
+            long rtpTime = body.containsKey("rtpTime") ? longValue(body.get("rtpTime")) : -1L;
+            Map<String, Object> anchor = null;
+            synchronized (this) {
+                if (bufferedAudioReceiver != null) {
+                    anchor = bufferedAudioReceiver.setRate(rtpTime, rate);
+                }
+            }
+            if (anchor != null) {
+                response.body("application/x-apple-binary-plist", BinaryPropertyList.write(anchor));
+                listener.onAudioRateAnchor(rate, longValue(anchor.get("rtpTime")), System.nanoTime());
+            } else {
+                // Realtime AirPlay senders use SETRATE as a simple play/pause command.
+                listener.onAudioRate(rate);
+            }
+        }
+
+        /** Returns the current type 103 playback anchor, when one has been established. */
+        private void handleGetAnchor(ControlMessage.Response response) {
+            Map<String, Object> anchor = null;
+            synchronized (this) {
+                if (bufferedAudioReceiver != null) {
+                    anchor = bufferedAudioReceiver.anchor();
+                }
+            }
+            if (anchor != null) {
+                response.body("application/x-apple-binary-plist", BinaryPropertyList.write(anchor));
             }
         }
 

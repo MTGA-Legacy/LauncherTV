@@ -42,6 +42,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay realtime `FLUSH` 会读取 `RTP-Info` 中的 `seq`，从发送端指定的新帧序号恢复接收，避免把跳转前的迟到数据送入解码器；
 - AirPlay 音频控制口同时识别 AirPlay 1 的 20 字节 NTP `0xD4` sync 和 AirPlay 2 的 28 字节 PTP `0xD7` sync；已有 timing exchange 可用时，会用发送端 NTP 偏移细化 RTP 播放锚点；没有新鲜偏移时仍回退到本机到达时间；
 - AirPlay 2 buffered type 103 使用大端长度前缀和 23 位 RTP wire sequence，支持 `FLUSHBUFFERED` 按 `flushUntilSeq` 或 `flushUntilTS` 丢弃旧缓冲包；
+- AirPlay 2 buffered type 103 现在处理 `SETRATE`、`GETANCHOR` 和 `SETRATEANCHORTIME`：接收端记录 RTP 与 network time 锚点，并把锚点 plist 返回给发送端；切换或 flush 时清理旧锚点，避免下一首歌沿用过期时间线；
 - buffered 音频 TCP 数据连接断开后会保留监听端口并接受下一条连接，支持切歌、跳转和无线网络重连恢复同一会话；
 - AirPlay 2 PTP 会话按公开接收端约定将 legacy `timingPort` 置零，并在 `timingPeerInfo` 返回接收端地址与时钟标识；双向 gPTP 主从同步、完整媒体时间重排和多房间同步仍未实现，`ClockPorts` 暂不返回。
 - FairPlay DRM 内容（例如 Netflix、Apple TV+）不能保证工作；
