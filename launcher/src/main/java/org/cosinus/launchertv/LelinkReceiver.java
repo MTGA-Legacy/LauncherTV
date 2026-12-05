@@ -250,7 +250,7 @@ public final class LelinkReceiver {
 			}
 			String path = request.path;
 			if ("/server-info".equals(path)) {
-				writeResponse(socket, 200, "text/x-apple-plist+xml", serverInfo());
+				writeResponse(socket, 200, "text/x-apple-plist+xml", serverInfo().getBytes(UTF8));
 			} else if ("/play".equals(path)) {
 				Map<String, String> values = textParameters(request.body);
 				String url = value(values, "content-location");

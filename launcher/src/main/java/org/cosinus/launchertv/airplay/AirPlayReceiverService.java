@@ -114,7 +114,7 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
         }
     }
 
-    static AirPlayReceiverService instance() {
+    public static AirPlayReceiverService instance() {
         return instance;
     }
 
