@@ -23,6 +23,10 @@ Android API 19 可用的 Java `Service`、`ServerSocket` 和 `MediaPlayer` 实�
 SSDP 会响应 `ssdp:all`、`upnp:rootdevice`、`MediaRenderer:1`，以及常见客户端直接搜索的 `AVTransport:1`、`RenderingControl:1` 和 `ConnectionManager:1`。设备描述、SCPD 和控制 URL 允许带查询参数，兼容部分手机投屏 SDK 的请求格式。
 服务启动后会广播 `ssdp:alive`，每 15 分钟刷新一次，停止时发送 `ssdp:byebye`，减少只监听 SSDP 通告的投屏客户端漏发现设备的情况。
 
+`ConnectionManager:1` 提供 `GetProtocolInfo`、`GetCurrentConnectionIDs`、
+`GetCurrentConnectionInfo`、`PrepareForConnection` 和 `ConnectionComplete`。该轻量接收器
+使用单一固定连接 ID `0`，并在 SCPD 中声明对应的输入、输出参数和状态变量。
+
 ### DLNA GENA 状态事件
 
 `/AVTransport/events`、`/RenderingControl/events` 支持 `SUBSCRIBE`、续订和 `UNSUBSCRIBE`，

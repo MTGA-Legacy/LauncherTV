@@ -735,6 +735,25 @@ public class CastReceiverService extends Service {
 		if ("GetProtocolInfo".equals(action)) {
 			return "<Source></Source><Sink>http-get:*:video/*:*\nhttp-get:*:audio/*:*</Sink>";
 		}
+		if ("GetCurrentConnectionIDs".equals(action)) {
+			return "<ConnectionIDs>0</ConnectionIDs>";
+		}
+		if ("GetCurrentConnectionInfo".equals(action)) {
+			String status;
+			synchronized (stateLock) {
+				status = currentUri.length() == 0 ? "Unknown" : "OK";
+			}
+			return "<RcsID>0</RcsID><AVTransportID>0</AVTransportID>"
+					+ "<ProtocolInfo></ProtocolInfo><PeerConnectionManager></PeerConnectionManager>"
+					+ "<PeerConnectionID>-1</PeerConnectionID><Direction>Input</Direction>"
+					+ "<Status>" + status + "</Status>";
+		}
+		if ("PrepareForConnection".equals(action)) {
+			return "<ConnectionID>0</ConnectionID><AVTransportID>0</AVTransportID><RcsID>0</RcsID>";
+		}
+		if ("ConnectionComplete".equals(action)) {
+			return "";
+		}
 		return "";
 	}
 
@@ -1048,6 +1067,7 @@ public class CastReceiverService extends Service {
 
 	private String scpd(String service) {
 		String actions;
+		String stateVariables;
 		if ("AVTransport".equals(service)) {
 			actions = "<action><name>SetAVTransportURI</name><argumentList>"
 					+ "<argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>"
@@ -1064,21 +1084,96 @@ public class CastReceiverService extends Service {
 					+ simpleAction("GetPositionInfo", null) + simpleAction("GetMediaInfo", null)
 					+ simpleAction("GetDeviceCapabilities", null) + simpleAction("GetTransportSettings", null)
 					+ simpleAction("GetCurrentTransportActions", null);
+			stateVariables = commonStateVariables();
 		} else if ("RenderingControl".equals(service)) {
 			actions = simpleAction("GetVolume", null) + simpleAction("SetVolume", "DesiredVolume");
+			stateVariables = commonStateVariables();
 		} else {
-			actions = simpleAction("GetProtocolInfo", null);
+			actions = connectionManagerActions();
+			stateVariables = connectionManagerStateVariables();
 		}
 		return "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
 				+ "<scpd xmlns=\"urn:schemas-upnp-org:service-1-0\"><specVersion><major>1</major>"
 				+ "<minor>0</minor></specVersion><actionList>" + actions + "</actionList>"
-				+ "<serviceStateTable><stateVariable sendEvents=\"no\" multicast=\"no\">"
+				+ "<serviceStateTable>" + stateVariables + "</serviceStateTable></scpd>";
+	}
+
+	private String commonStateVariables() {
+		return "<stateVariable sendEvents=\"no\" multicast=\"no\">"
 				+ "<name>A_ARG_TYPE_InstanceID</name><dataType>ui4</dataType></stateVariable>"
 				+ "<stateVariable sendEvents=\"yes\"><name>LastChange</name>"
 				+ "<dataType>string</dataType></stateVariable>"
 				+ "<stateVariable sendEvents=\"yes\"><name>Volume</name>"
-				+ "<dataType>ui2</dataType></stateVariable>"
-				+ "</serviceStateTable></scpd>";
+				+ "<dataType>ui2</dataType></stateVariable>";
+	}
+
+	private String connectionManagerActions() {
+		return scpdAction("GetProtocolInfo",
+				scpdArgument("Source", "out", "SourceProtocolInfo"),
+				scpdArgument("Sink", "out", "SinkProtocolInfo"))
+				+ scpdAction("GetCurrentConnectionIDs",
+					scpdArgument("ConnectionIDs", "out", "CurrentConnectionIDs"))
+				+ scpdAction("GetCurrentConnectionInfo",
+					scpdArgument("ConnectionID", "in", "A_ARG_TYPE_ConnectionID"),
+					scpdArgument("RcsID", "out", "A_ARG_TYPE_RcsID"),
+					scpdArgument("AVTransportID", "out", "A_ARG_TYPE_AVTransportID"),
+					scpdArgument("ProtocolInfo", "out", "A_ARG_TYPE_ProtocolInfo"),
+					scpdArgument("PeerConnectionManager", "out", "A_ARG_TYPE_ConnectionManager"),
+					scpdArgument("PeerConnectionID", "out", "A_ARG_TYPE_ConnectionID"),
+					scpdArgument("Direction", "out", "A_ARG_TYPE_Direction"),
+					scpdArgument("Status", "out", "A_ARG_TYPE_ConnectionStatus"))
+				+ scpdAction("PrepareForConnection",
+					scpdArgument("RemoteProtocolInfo", "in", "A_ARG_TYPE_ProtocolInfo"),
+					scpdArgument("PeerConnectionManager", "in", "A_ARG_TYPE_ConnectionManager"),
+					scpdArgument("PeerConnectionID", "in", "A_ARG_TYPE_ConnectionID"),
+					scpdArgument("Direction", "in", "A_ARG_TYPE_Direction"),
+					scpdArgument("ConnectionID", "out", "A_ARG_TYPE_ConnectionID"),
+					scpdArgument("AVTransportID", "out", "A_ARG_TYPE_AVTransportID"),
+					scpdArgument("RcsID", "out", "A_ARG_TYPE_RcsID"))
+				+ scpdAction("ConnectionComplete",
+					scpdArgument("ConnectionID", "in", "A_ARG_TYPE_ConnectionID"));
+	}
+
+	private String scpdAction(String name, String... arguments) {
+		StringBuilder result = new StringBuilder("<action><name>").append(name)
+				.append("</name><argumentList>");
+		for (String argument : arguments) {
+			result.append(argument);
+		}
+		return result.append("</argumentList></action>").toString();
+	}
+
+	private String scpdArgument(String name, String direction, String stateVariable) {
+		return "<argument><name>" + name + "</name><direction>" + direction + "</direction>"
+				+ "<relatedStateVariable>" + stateVariable + "</relatedStateVariable></argument>";
+	}
+
+	private String connectionManagerStateVariables() {
+		return "<stateVariable sendEvents=\"yes\"><name>SourceProtocolInfo</name>"
+				+ "<dataType>string</dataType></stateVariable>"
+				+ "<stateVariable sendEvents=\"yes\"><name>SinkProtocolInfo</name>"
+				+ "<dataType>string</dataType></stateVariable>"
+				+ "<stateVariable sendEvents=\"yes\"><name>CurrentConnectionIDs</name>"
+				+ "<dataType>string</dataType></stateVariable>"
+				+ "<stateVariable sendEvents=\"no\"><name>A_ARG_TYPE_ConnectionStatus</name>"
+				+ "<dataType>string</dataType><allowedValueList><allowedValue>OK</allowedValue>"
+				+ "<allowedValue>ContentFormatMismatch</allowedValue>"
+				+ "<allowedValue>InsufficientBandwidth</allowedValue>"
+				+ "<allowedValue>UnreliableChannel</allowedValue><allowedValue>Unknown</allowedValue>"
+				+ "</allowedValueList></stateVariable>"
+				+ "<stateVariable sendEvents=\"no\"><name>A_ARG_TYPE_ConnectionManager</name>"
+				+ "<dataType>string</dataType></stateVariable>"
+				+ "<stateVariable sendEvents=\"no\"><name>A_ARG_TYPE_Direction</name>"
+				+ "<dataType>string</dataType><allowedValueList><allowedValue>Input</allowedValue>"
+				+ "<allowedValue>Output</allowedValue></allowedValueList></stateVariable>"
+				+ "<stateVariable sendEvents=\"no\"><name>A_ARG_TYPE_ProtocolInfo</name>"
+				+ "<dataType>string</dataType></stateVariable>"
+				+ "<stateVariable sendEvents=\"no\"><name>A_ARG_TYPE_ConnectionID</name>"
+				+ "<dataType>i4</dataType></stateVariable>"
+				+ "<stateVariable sendEvents=\"no\"><name>A_ARG_TYPE_AVTransportID</name>"
+				+ "<dataType>i4</dataType></stateVariable>"
+				+ "<stateVariable sendEvents=\"no\"><name>A_ARG_TYPE_RcsID</name>"
+				+ "<dataType>i4</dataType></stateVariable>";
 	}
 
 	private String simpleAction(String name, String argument) {
