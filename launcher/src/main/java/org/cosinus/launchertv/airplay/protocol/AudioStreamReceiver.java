@@ -146,14 +146,18 @@ final class AudioStreamReceiver {
             if (length < 12) {
                 continue;
             }
+            // Audio data and RTCP control packets belong to the RTSP session's
+            // sender. Ignore unrelated multicast or stale-session traffic before
+            // it can affect sequence state or trigger a retransmit response.
+            if (!clientAddress.equals(packet.getAddress())) {
+                continue;
+            }
             int packetType = buffer[1] & 0xFF;
             int type = packetType & 0x7F;
             if (control) {
                 if (packetType == 0xD7) {
-                    if (clientAddress.equals(packet.getAddress())) {
-                        receivePtpAnnounce(buffer, length, packetReceivedNanos);
-                    }
-                } else if (packetType == 0xD4 && clientAddress.equals(packet.getAddress())) {
+                    receivePtpAnnounce(buffer, length, packetReceivedNanos);
+                } else if (packetType == 0xD4) {
                     receiveNtpAnnounce(buffer, length, packetReceivedNanos);
                 } else if (type == 0x56 && length >= 16) {
                     // Resent packet: the original RTP packet follows a 4-byte header.
