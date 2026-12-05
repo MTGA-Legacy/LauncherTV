@@ -76,12 +76,22 @@ public final class AirPlayMetadata {
                 previous == null ? null : previous.artist);
         String album = string(first(values, "Album", "kMRMediaRemoteNowPlayingInfoAlbum"),
                 previous == null ? null : previous.album);
-        double duration = number(first(values, "Duration", "kMRMediaRemoteNowPlayingInfoDuration"),
+        double duration = number(first(values, "Duration", "duration", "kMRMediaRemoteNowPlayingInfoDuration"),
                 previous == null ? 0.0 : previous.durationSeconds);
-        double elapsed = number(first(values, "ElapsedTime", "kMRMediaRemoteNowPlayingInfoElapsedTime"),
+        double elapsed = number(first(values, "ElapsedTime", "elapsedTime", "kMRMediaRemoteNowPlayingInfoElapsedTime"),
                 previous == null ? 0.0 : previous.elapsedSeconds);
-        float rate = (float) number(first(values, "PlaybackRate", "kMRMediaRemoteNowPlayingInfoPlaybackRate"),
+        float rate = (float) number(first(values, "PlaybackRate", "playbackRate",
+                "kMRMediaRemoteNowPlayingInfoPlaybackRate"),
                 previous == null ? 1.0 : previous.playbackRate);
+        Object playbackState = first(values, "PlaybackState", "playbackState");
+        if (playbackState instanceof Number) {
+            long state = ((Number) playbackState).longValue();
+            if (state == 1L) {
+                rate = 1.0f;
+            } else if (state == 2L || state == 3L) {
+                rate = 0.0f;
+            }
+        }
         byte[] artwork = bytes(first(values, "ArtworkData", "kMRMediaRemoteNowPlayingInfoArtworkData"));
         boolean replace = "replace".equals(String.valueOf(outer.get("mergePolicy")));
         if (artwork == null && previous != null && !replace) {

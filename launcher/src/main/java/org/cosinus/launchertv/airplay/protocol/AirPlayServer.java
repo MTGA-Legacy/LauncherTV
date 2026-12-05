@@ -880,6 +880,9 @@ public final class AirPlayServer {
                 if ("updateMRPlaybackState".equals(type)) {
                     nowPlayingInfo = AirPlayMetadata.parseMediaRemote(command, nowPlayingInfo);
                     listener.onNowPlaying(nowPlayingInfo);
+                    if (hasNativeAudioStream()) {
+                        listener.onAudioRate(nowPlayingInfo.playbackRate);
+                    }
                     return;
                 }
                 if (!"sendMediaRemoteCommand".equals(type)) {
