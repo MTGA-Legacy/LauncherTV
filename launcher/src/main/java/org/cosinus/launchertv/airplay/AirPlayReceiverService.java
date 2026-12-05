@@ -541,7 +541,7 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
 
     @Override
     public void onAudioFrame(byte[] frame, long rtpTimestamp) {
-        audioRenderer.onFrame(frame);
+        audioRenderer.onFrame(frame, rtpTimestamp);
     }
 
     @Override
@@ -559,6 +559,11 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
     @Override
     public void onAudioRate(float rate) {
         audioRenderer.setPlaying(rate != 0.0f);
+    }
+
+    @Override
+    public void onAudioRateAnchor(float rate, long rtpTimestamp) {
+        audioRenderer.setRateAnchor(rate, rtpTimestamp);
     }
 
     @Override

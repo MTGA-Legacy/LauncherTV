@@ -37,6 +37,7 @@ final class AudioRenderer {
     private volatile boolean running;
     private volatile boolean paused;
     private volatile float volume = 1.0f;
+    private volatile PlaybackAnchor timelineAnchor;
 
     private int compressionType;
     private int samplesPerFrame;
@@ -74,6 +75,7 @@ final class AudioRenderer {
         queueLimit = screenAudio ? Math.max(4, 150 / frameMilliseconds) : Math.max(64, 4000 / frameMilliseconds);
         queue.clear();
         paused = false;
+        timelineAnchor = null;
         // A restarted stream gets a new AudioTrack whose playback head starts at zero again.
         framesWritten = 0;
         statisticsStart = 0;
@@ -110,7 +112,7 @@ final class AudioRenderer {
         queue.clear();
     }
 
-    void onFrame(byte[] frame) {
+    void onFrame(byte[] frame, long rtpTimestamp) {
         if (!running || paused) {
             return;
         }
@@ -119,7 +121,7 @@ final class AudioRenderer {
                 framesDropped++;
             }
         }
-        queue.offerLast(frame);
+        queue.offerLast(new AudioFrame(frame, rtpTimestamp));
     }
 
     void flush() {
@@ -134,6 +136,17 @@ final class AudioRenderer {
         if (!wasPaused && paused) {
             queue.clear();
         }
+    }
+
+    /** Anchors RTP sample time to the local monotonic clock supplied at the RTSP rate command. */
+    void setRateAnchor(float rate, long rtpTimestamp) {
+        if (rate == 0.0f) {
+            setPlaying(false);
+            return;
+        }
+        timelineAnchor = new PlaybackAnchor(rtpTimestamp & 0xFFFFFFFFL, System.nanoTime());
+        queue.clear();
+        paused = false;
     }
 
     /** AirPlay volume: 0 dB is full, -30 dB the lowest step, -144 dB mute. */
@@ -165,8 +178,11 @@ final class AudioRenderer {
                         continue;
                     } else if (item == FLUSH) {
                         flushOutput();
-                    } else if (item instanceof byte[]) {
-                        decode((byte[]) item);
+                    } else if (item instanceof AudioFrame) {
+                        AudioFrame frame = (AudioFrame) item;
+                        if (waitForPlayout(frame.rtpTimestamp)) {
+                            decode(frame.data);
+                        }
                     }
                     drainCodec(0);
                 } catch (RuntimeException error) {
@@ -180,6 +196,55 @@ final class AudioRenderer {
             release();
             ReceiverLog.i(TAG, "Audio played " + framesPlayed + " frames, dropped " + framesDropped
                     + ", decode errors " + decodeErrors);
+        }
+    }
+
+    /** Waits for an anchored RTP timestamp, keeping old frames from playing ahead of the sender. */
+    private boolean waitForPlayout(long rtpTimestamp) {
+        while (running && !paused) {
+            PlaybackAnchor anchor = timelineAnchor;
+            if (anchor == null) {
+                return true;
+            }
+            int samplesFromAnchor = (int) (rtpTimestamp - anchor.rtpTimestamp);
+            if (samplesFromAnchor < 0) {
+                return false;
+            }
+            long targetNanos = anchor.localNanos
+                    + ((long) samplesFromAnchor * 1000000000L) / sampleRate;
+            long remainingNanos = targetNanos - System.nanoTime();
+            if (remainingNanos <= 0) {
+                return true;
+            }
+            long sleepMillis = Math.max(1L, Math.min(20L, remainingNanos / 1000000L));
+            try {
+                Thread.sleep(sleepMillis);
+            } catch (InterruptedException interrupted) {
+                if (!running) {
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static final class AudioFrame {
+        final byte[] data;
+        final long rtpTimestamp;
+
+        AudioFrame(byte[] data, long rtpTimestamp) {
+            this.data = data;
+            this.rtpTimestamp = rtpTimestamp;
+        }
+    }
+
+    private static final class PlaybackAnchor {
+        final long rtpTimestamp;
+        final long localNanos;
+
+        PlaybackAnchor(long rtpTimestamp, long localNanos) {
+            this.rtpTimestamp = rtpTimestamp;
+            this.localNanos = localNanos;
         }
     }
 

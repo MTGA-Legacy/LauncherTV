@@ -9,7 +9,9 @@
 3. **`SETUP` 是两阶段。** 第一阶段返回 `eventPort`/timing 信息；第二阶段请求 `streams`，服务端返回 data/control ports 和 stream ID。不能只依赖第一阶段的 `ekey/eiv` 判断 AirPlay 2 音频是否可用。公开 PTP 接收端把 legacy `timingPort` 置零，并在 `timingPeerInfo` 描述接收端地址和时钟身份。
 4. **`RECORD` 与 event channel 是独立步骤。** 常见顺序为：`GET /info` → 配对 → `SETUP` phase 1 → `SETUP` phase 2 → `RECORD` → 周期性 `/feedback` → `SET_PARAMETER`/`FLUSH` → `TEARDOWN`。Phase 1 的 `eventPort` 是发送端连接接收端事件 TCP 端口的地址；仅返回 `101 /reverse` 而不监听/维持 event socket，可能导致新客户端在约几十秒后断开。配对后的 event socket 使用 `Events-Salt` 派生的 HomeKit 帧密钥，并要求对每个 RTSP 请求返回 200。
 5. **瞬时配对的音频密钥长度要截断到 32 字节。** transient Pair-Setup 的 SRP `K` 是 64 字节，控制通道 HKDF 可以使用完整 `K`，但 ChaCha20-Poly1305 音频 key 需要使用 `K` 的前 32 字节；持久 pair-verify 的 X25519 secret 已是 32 字节。
-6. **控制面会在媒体建立后更新 PTP peer 与播放锚点。** `SETPEERS` 携带地址数组，`SETPEERSX` 携带带时钟 ID/端口的扩展 peer 字典，`SETRATEANCHORTIME` 携带 rate、RTP 时间和网络时间锚点。公开接收端通常先记录这些值，再由媒体时钟层使用；即使接收端暂时不做 PTP 重排，也应解析并返回 200，避免发送端把控制连接判为不兼容。
+6. **公开接收端的 `SETRATEANCHORTIME` 处理不能证明 PTP 已实现。** openairplay/airplay2-receiver 只按 `rate` 和 `rtpTime` 通知音频线程播放或暂停；它没有消费 `networkTimeSecs`、`networkTimeFrac`，`SETPEERS`/`SETPEERSX` 也只解析记录。该仓库 README 明确标注准确 PTP/NTP 音频同步尚未实现。
+7. **本地单设备播放可以用 `rtpTime` 建立单调时钟锚点。** openairplay 音频线程在收到 `play-<rtpTime>` 时记录本机 monotonic 时间，随后按 RTP 时间差和采样率计算目标播放时刻，并扣除音频输出延迟。这个方法可用于平滑本机缓冲播放；它不建立发送端与接收端的 PTP 时钟映射，也不提供多房间同步。
+8. **PT=84 和 PT=87 是不同的时间通知格式。** openairplay 的控制解析区分 NTP PT=84（wire byte `0xD4`）与 PTP PT=87（`0xD7`）；PT=84 包长为 20 字节，PT=87 包长为 28 字节。两种格式不能混用，也不应把 PT=84 的 NTP 时间字段当成 AirPlay 2 PTP 时间。
 
 ## 关键字段与流程
 
@@ -79,6 +81,16 @@ AAD = header[4:12]         # timestamp(4) + SSRC(4)
 
 如果客户端只走 AirPlay 1，原有 `/reverse` 和未加密控制路径应继续可用；AirPlay 2 的 event socket 状态应按连接隔离。
 
+### `SETRATEANCHORTIME` 与本地播放
+
+openairplay 的参考链路把 `rate=1` 和 `rtpTime` 转成 `play-<rtpTime>` 命令；音频线程收到后记录本机 monotonic 锚点，并用下面的关系计算每帧到本地播放时刻的时间差：
+
+```text
+playDelay = (frameRtpTime - anchorRtpTime) / sampleRate - elapsedMonotonic
+```
+
+其实现会在帧早到时等待、严重迟到时丢弃，并扣除输出设备延迟。MTGA 可以用 Java/API 19 自己实现本地节奏控制。当前实现把收到 `rate=1` 时的本机 monotonic 时间与 `rtpTime` 关联；帧早到时等待，锚点之前的帧会丢弃，帧晚到时立即解码。plist 中的 `networkTimeSecs`、`networkTimeFrac` 和 `networkTimeTimelineID` 需要真正的 PTP 时钟映射才能转换为本机共享时间；当前实现不使用它们，所以不能标记为完整 PTP 或多房间同步。
+
 ## 对当前 Android 实现的落地顺序
 
 1. 在 binary plist `SETUP` 解析中优先读取 `streams[].shk`、`streams[].shiv`；存在 `streams` 时不要因为缺少 `ekey/eiv` 直接返回“未建立会话”。
@@ -91,10 +103,16 @@ AAD = header[4:12]         # timestamp(4) + SSRC(4)
 
 - [openairplay/airplay2-receiver `stream.py`](https://github.com/openairplay/airplay2-receiver/blob/master/ap2/connections/stream.py)：`shk`/`shiv` 读取、stream type 与端口响应。
 - [openairplay/airplay2-receiver `audio.py`](https://github.com/openairplay/airplay2-receiver/blob/master/ap2/connections/audio.py)：RTP 头、tag/nonce 布局、AAD 和 AES/ChaCha 解密分支。
-- [openairplay/airplay2-receiver `ap2-receiver.py`](https://github.com/openairplay/airplay2-receiver/blob/master/ap2-receiver.py)：两阶段 `SETUP`、`eventPort`、`RECORD`、`/feedback` 处理顺序。
+- [openairplay/airplay2-receiver `audio.py`](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/audio.py#L594-L610)：本机 monotonic 锚点、RTP sample 时间与采样率如何计算本地播放时间。
+- [openairplay/airplay2-receiver `audio.py`](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/audio.py#L875-L920)：播放命令如何设置本地锚点，以及等待/丢弃迟到帧。
+- [openairplay/airplay2-receiver `ap2-receiver.py`](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2-receiver.py#L734-L760)：`SETRATEANCHORTIME` 只处理 rate/RTP 播放位置，没有使用网络时间字段。
+- [openairplay/airplay2-receiver `session_properties.py`](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/session_properties.py)：将网络时间换算为远端 monotonic 纳秒，说明 fraction 单位和手机休眠时钟行为。
+- [openairplay/airplay2-receiver README](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/README.md#L25-L37)：明确标注准确 PTP/NTP 音频同步未实现。
+- [openairplay/airplay2-receiver `control.py`](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/control.py#L18-L85)：区分 PT=84 NTP 与 PT=87 PTP 时间通知。
+- [openairplay/airplay2-receiver `ap2-receiver.py`](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2-receiver.py#L796-L845)：`SETPEERS`/`SETPEERSX` 解析并记录请求。
 - [lmcgartland/airplay2-rs `AIRPLAY_2_SPEC.md`](https://github.com/lmcgartland/airplay2-rs/blob/master/AIRPLAY_2_SPEC.md)：配对、控制通道、SETUP 字段和 RTP 结构的整理规范。
 - [akustikrausch/airplay2-sender-cpp README](https://github.com/akustikrausch/airplay2-sender-cpp/)：原生 AP2 的 event channel、RECORD 顺序和 transient 音频 key 截断说明。
 
 ## 证据边界
 
-以上结论来自公开源码和协议笔记的静态阅读；尚未证明 MTGA LauncherTV 在 Android 4.4 真实硬件上能接收 iPhone/iPad/macOS 的原生 AirPlay 2 音频。实现后仍需 GitHub Actions 构建、APK 签名检查和真实设备联调。
+以上结论来自公开源码静态阅读。openairplay 将 `networkTimeSecs`/`networkTimeFrac` 换算为远端 monotonic 纳秒，并把 fraction 定义为 1/2^64 秒；其说明指出手机休眠时远端 uptime 时钟会停止。该源码没有实现这个远端 monotonic 时钟到接收端本机时钟的 PTP 映射。基于 `rtpTime` 的本地单调时钟调度只能改善单接收端播放节奏，不能证明 AirPlay 2 PTP 或多房间同步。尚未证明 MTGA LauncherTV 在 Android 4.4 真实硬件上能接收 Apple 客户端的原生 AirPlay 2 音频；仍需 GitHub Actions 构建、APK 签名检查和真实设备联调。

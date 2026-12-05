@@ -691,7 +691,7 @@ public final class AirPlayServer {
                         + " rtpTime=" + anchorRtpTime + " networkTime="
                         + anchorNetworkTimeSeconds + "." + anchorNetworkTimeFraction);
                 if (anchorRate == 0L || anchorRate == 1L) {
-                    listener.onAudioRate((float) anchorRate);
+                    listener.onAudioRateAnchor((float) anchorRate, anchorRtpTime);
                 }
             } catch (RuntimeException error) {
                 ReceiverLog.w(TAG, "Ignoring malformed AirPlay SETRATEANCHORTIME body", error);

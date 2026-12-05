@@ -39,6 +39,9 @@ public interface ReceiverListener {
     /** Changes native AirPlay audio playback rate; rate 0 pauses and rate 1 resumes. */
     void onAudioRate(float rate);
 
+    /** Starts or pauses native audio against the sender's RTP sample-clock anchor. */
+    void onAudioRateAnchor(float rate, long rtpTimestamp);
+
     /** Volume in AirPlay decibels: 0 is full scale, -30 the quietest audible step, -144 mute. */
     void onVolume(float decibels);
 
