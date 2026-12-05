@@ -40,7 +40,6 @@ public final class AirPlayServer {
     private ServerSocket serverSocket;
     /** Separate TCP endpoint used by native AirPlay 2 event messages. */
     private ServerSocket eventServerSocket;
-    private Socket eventSocket;
     private Thread acceptThread;
     private Thread eventAcceptThread;
     private volatile boolean running;
@@ -109,10 +108,6 @@ public final class AirPlayServer {
                 if (eventServerSocket != null) eventServerSocket.close();
             } catch (IOException ignored) {
             }
-            try {
-                if (eventSocket != null) eventSocket.close();
-            } catch (IOException ignored) {
-            }
             open = new ArrayList<>(connections);
         }
         for (Connection connection : open) {
@@ -124,21 +119,19 @@ public final class AirPlayServer {
         while (running) {
             Socket socket = null;
             try {
-                final Socket acceptedSocket = eventServerSocket.accept();
-                socket = acceptedSocket;
-                synchronized (this) {
-                    if (eventSocket != null) {
-                        try {
-                            eventSocket.close();
-                        } catch (IOException ignored) {
-                        }
-                    }
-                    eventSocket = socket;
-                }
+                socket = eventServerSocket.accept();
                 final Connection owner;
                 synchronized (this) {
                     owner = streamingConnection;
+                    if (owner != null && !owner.closed) {
+                        owner.replaceEventSocket(socket);
+                    }
                 }
+                if (owner == null || owner.closed) {
+                    ReceiverLog.w(TAG, "Refusing an AirPlay event channel without an active RTSP session");
+                    continue;
+                }
+                final Socket acceptedSocket = socket;
                 Thread eventThread = new Thread(new Runnable() {
                     @Override
                     public void run() {
@@ -152,11 +145,6 @@ public final class AirPlayServer {
                     ReceiverLog.w(TAG, "AirPlay event channel failed", error);
                 }
             } finally {
-                synchronized (this) {
-                    if (eventSocket == socket) {
-                        eventSocket = null;
-                    }
-                }
                 if (socket != null) {
                     try {
                         socket.close();
@@ -171,18 +159,16 @@ public final class AirPlayServer {
         try {
             InputStream rawIn = new BufferedInputStream(socket.getInputStream());
             OutputStream rawOut = new BufferedOutputStream(socket.getOutputStream());
-            byte[][] keys = owner == null ? null : owner.hapPairing.eventSessionKeys();
+            byte[][] keys = owner.hapPairing.eventSessionKeys();
             InputStream in = keys == null ? rawIn : new HapFrameInputStream(rawIn, keys[1]);
             OutputStream out = keys == null ? rawOut : new HapFrameOutputStream(rawOut, keys[0]);
-            while (running && socket == eventSocket) {
+            while (running && owner.ownsEventSocket(socket)) {
                 ControlMessage request = ControlMessage.read(in);
                 if (request == null) {
                     break;
                 }
                 ReceiverLog.i(TAG, "AirPlay event " + request.method + " " + request.path);
-                if (owner != null) {
-                    owner.handleEvent(request);
-                }
+                owner.handleEvent(request);
                 ControlMessage.Response response = new ControlMessage.Response();
                 response.header("Server", "AirTunes/" + ReceiverConfiguration.SOURCE_VERSION);
                 String cseq = request.header("CSeq");
@@ -196,11 +182,7 @@ public final class AirPlayServer {
                 ReceiverLog.i(TAG, "AirPlay event connection ended: " + error);
             }
         } finally {
-            synchronized (this) {
-                if (eventSocket == socket) {
-                    eventSocket = null;
-                }
-            }
+            owner.clearEventSocket(socket);
             try {
                 socket.close();
             } catch (IOException ignored) {
@@ -258,6 +240,7 @@ public final class AirPlayServer {
         if (previous != null && previous != connection) {
             ReceiverLog.i(TAG, "New client takes over from " + previous.remoteAddress);
             previous.stopStreams();
+            previous.closeEventSocket();
         }
     }
 
@@ -286,6 +269,7 @@ public final class AirPlayServer {
         final Socket socket;
         final String remoteAddress;
         final LegacyPairing pairing;
+        private Socket eventSocket;
         final org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay fairPlay =
                 new org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay();
         final HapPairing hapPairing = new HapPairing(configuration.identitySeed,
@@ -385,6 +369,7 @@ public final class AirPlayServer {
                 return;
             }
             closed = true;
+            closeEventSocket();
             try {
                 socket.close();
             } catch (IOException ignored) {
@@ -394,6 +379,41 @@ public final class AirPlayServer {
                 listener.onClientDisconnected();
             }
             ReceiverLog.i(TAG, "Connection from " + remoteAddress + " closed");
+        }
+
+        synchronized void replaceEventSocket(Socket replacement) {
+            Socket previous = eventSocket;
+            eventSocket = replacement;
+            if (previous != null && previous != replacement) {
+                try {
+                    previous.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
+
+        synchronized boolean ownsEventSocket(Socket candidate) {
+            return eventSocket == candidate;
+        }
+
+        synchronized void clearEventSocket(Socket candidate) {
+            if (eventSocket == candidate) {
+                eventSocket = null;
+            }
+        }
+
+        void closeEventSocket() {
+            Socket current;
+            synchronized (this) {
+                current = eventSocket;
+                eventSocket = null;
+            }
+            if (current != null) {
+                try {
+                    current.close();
+                } catch (IOException ignored) {
+                }
+            }
         }
 
         /** Stops every stream this connection started. Returns true when any was running. */

@@ -30,7 +30,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 2 ChaCha20-Poly1305 音频使用 `shk` 的前 32 字节作为密钥，兼容发送端提供的 64 字节瞬时配对材料；
 - AirPlay 能力声明现在打开已实现的 buffered audio、PTP timing 和现代 `streamConnections`；HEVC 与 RFC2198 冗余仍关闭，避免发送端选择当前渲染器尚未完整覆盖的路径；
 - AirPlay 2 的 `SETRATEANCHORTIME` 会将 `rate=0/1` 传到音频输出，暂停时丢弃旧队列，恢复时继续接收新帧；PTP 锚点仍未用于精确的时钟重排；
-- AirPlay 2 加密事件通道的 `play`/`paus` 会控制原生音频播放，`stop` 会结束当前镜像和音频接收流；`spos` 目前只控制 URL 视频，原生音频 seek 尚未接入；
+- AirPlay 2 加密事件通道按 RTSP 会话持有并随会话关闭，`play`/`paus` 会控制原生音频播放，`stop` 会结束当前镜像和音频接收流；`spos` 目前只控制 URL 视频，原生音频 seek 尚未接入；
 - 原生 AirPlay 音量设置会同步到 `GET_PARAMETER` 查询响应，发送端读取时不会再看到固定的最大音量；
 - AirPlay realtime `FLUSH` 会读取 `RTP-Info` 中的 `seq`，从发送端指定的新帧序号恢复接收，避免把跳转前的迟到数据送入解码器；
 - AirPlay 2 PTP 会话按公开接收端约定将 legacy `timingPort` 置零，并在 `timingPeerInfo` 返回接收端地址与时钟标识；完整 Apple gPTP 主从同步和媒体时间重排仍未实现。
