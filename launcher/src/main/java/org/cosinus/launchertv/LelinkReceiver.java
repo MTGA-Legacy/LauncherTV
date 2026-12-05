@@ -274,7 +274,7 @@ public final class LelinkReceiver {
 			} else if ("/play".equals(path)) {
 				Map<String, String> values = textParameters(request.body);
 				String url = value(values, "content-location");
-				callback.onPlay(url, parseSeconds(value(values, "start-position")), null);
+				callback.onPlay(url, parseSeconds(value(values, "start-position")), parameterHeaders(values));
 				writeResponse(socket, 200, "text/parameters", new byte[0]);
 			} else if ("/send_videoInfo".equalsIgnoreCase(path)) {
 				handleVideoInfo(request.body);
@@ -349,7 +349,59 @@ public final class LelinkReceiver {
 		JSONObject json = new JSONObject(new String(body, UTF8));
 		String url = json.optString("playUrl", json.optString("url", ""));
 		long start = json.optLong("mStartPosition", json.optLong("startPosition", 0));
-		callback.onPlay(url, start, null);
+		callback.onPlay(url, start, jsonHeaders(json));
+	}
+
+	/** Extracts HTTP headers carried by Lelink's JSON URL push. */
+	private static HashMap<String, String> jsonHeaders(JSONObject json) throws JSONException {
+		Object raw = json.opt("header");
+		if (raw == null || raw == JSONObject.NULL) {
+			raw = json.opt("headers");
+		}
+		return headerValues(raw);
+	}
+
+	private static HashMap<String, String> headerValues(Object raw) throws JSONException {
+		HashMap<String, String> headers = new HashMap<String, String>();
+		if (raw == null || raw == JSONObject.NULL) {
+			return headers;
+		}
+		if (raw instanceof JSONObject) {
+			JSONObject object = (JSONObject) raw;
+			java.util.Iterator<String> keys = object.keys();
+			while (keys.hasNext()) {
+				String key = keys.next();
+				String value = object.optString(key, "");
+				if (key.length() > 0 && value.length() > 0) {
+					headers.put(key, value);
+				}
+			}
+			return headers;
+		}
+		String text = String.valueOf(raw).trim();
+		if (text.length() == 0) {
+			return headers;
+		}
+		// Some SDK versions encode the object as a JSON string.
+		if (text.startsWith("{") && text.endsWith("}")) {
+			try {
+				return headerValues(new JSONObject(text));
+			} catch (JSONException ignored) {
+				// Fall through to plain header lines.
+			}
+		}
+		for (String line : text.split("\\r?\\n|\\r|,")) {
+			int separator = line.indexOf(':');
+			if (separator <= 0) {
+				continue;
+			}
+			String key = line.substring(0, separator).trim();
+			String value = line.substring(separator + 1).trim();
+			if (key.length() > 0 && value.length() > 0) {
+				headers.put(key, value);
+			}
+		}
+		return headers;
 	}
 
 	private void handleRaop(Socket socket) {
@@ -571,6 +623,28 @@ public final class LelinkReceiver {
 
 	private static String value(Map<String, String> values, String key) {
 		return values.get(key.toLowerCase(Locale.US));
+	}
+
+	private static HashMap<String, String> parameterHeaders(Map<String, String> values) {
+		HashMap<String, String> headers = new HashMap<String, String>();
+		try {
+			String encoded = value(values, "header");
+			if (encoded == null) {
+				encoded = value(values, "headers");
+			}
+			headers.putAll(headerValues(encoded));
+		} catch (JSONException ignored) {
+			// Invalid optional header text does not invalidate the media URL.
+		}
+		String[] names = new String[]{"user-agent", "referer", "cookie", "origin",
+				"authorization", "accept", "accept-language"};
+		for (String name : names) {
+			String header = value(values, name);
+			if (header != null && header.length() > 0) {
+				headers.put(name, header);
+			}
+		}
+		return headers;
 	}
 
 	private static long parseSeconds(String value) {

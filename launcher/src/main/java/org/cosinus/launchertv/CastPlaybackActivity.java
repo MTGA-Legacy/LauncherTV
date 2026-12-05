@@ -22,6 +22,10 @@ import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.widget.VideoView;
 
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+
 import org.cosinus.launchertv.airplay.AirPlayReceiverService;
 
 /** Full-screen API 19 player used by the background cast receiver. */
@@ -35,6 +39,7 @@ public class CastPlaybackActivity extends Activity {
 	private MediaPlayer preparedPlayer;
 	private int playbackVolume = 100;
 	private long genericStartPositionSeconds;
+	private Map<String, String> currentHeaders = Collections.emptyMap();
 
 	private final BroadcastReceiver commandReceiver = new BroadcastReceiver() {
 		@Override
@@ -148,6 +153,20 @@ public class CastPlaybackActivity extends Activity {
 
 	private void openUrl(Intent intent) {
 		String url = intent == null ? null : intent.getStringExtra(CastReceiverService.EXTRA_URL);
+		Map<String, String> requestedHeaders = Collections.emptyMap();
+		if (intent != null) {
+			Object rawHeaders = intent.getSerializableExtra(CastReceiverService.EXTRA_HEADERS);
+			if (rawHeaders instanceof Map) {
+				HashMap<String, String> parsedHeaders = new HashMap<String, String>();
+				for (Object entryObject : ((Map<?, ?>) rawHeaders).entrySet()) {
+					Map.Entry<?, ?> entry = (Map.Entry<?, ?>) entryObject;
+					if (entry.getKey() != null && entry.getValue() != null) {
+						parsedHeaders.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
+					}
+				}
+				requestedHeaders = parsedHeaders;
+			}
+		}
 		airPlayMode = intent != null && intent.getBooleanExtra(AirPlayReceiverService.EXTRA_AIRPLAY_MODE, false);
 		startPosition = intent == null ? 0 : intent.getDoubleExtra(AirPlayReceiverService.EXTRA_START_POSITION, 0);
 		playbackVolume = intent == null ? playbackVolume
@@ -159,9 +178,15 @@ public class CastPlaybackActivity extends Activity {
 		if (url == null || url.length() == 0) {
 			return;
 		}
-		if (!url.equals(currentUrl)) {
+		boolean sourceChanged = !url.equals(currentUrl) || !requestedHeaders.equals(currentHeaders);
+		currentHeaders = requestedHeaders;
+		if (sourceChanged) {
 			currentUrl = url;
-			videoView.setVideoURI(Uri.parse(url));
+			if (!currentHeaders.isEmpty()) {
+				videoView.setVideoURI(Uri.parse(url), currentHeaders);
+			} else {
+				videoView.setVideoURI(Uri.parse(url));
+			}
 		}
 	}
 

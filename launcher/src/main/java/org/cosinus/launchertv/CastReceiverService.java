@@ -61,6 +61,7 @@ public class CastReceiverService extends Service {
 			"com.mtgalegacy.launchertv.action.PLAYER_STATE";
 	public static final String EXTRA_COMMAND = "command";
 	public static final String EXTRA_URL = "url";
+	public static final String EXTRA_HEADERS = "headers";
 	public static final String EXTRA_SEEK_SECONDS = "seek_seconds";
 	public static final String EXTRA_START_POSITION_SECONDS = "start_position_seconds";
 	public static final String EXTRA_VOLUME = "volume";
@@ -95,6 +96,7 @@ public class CastReceiverService extends Service {
 	private LelinkReceiver lelinkReceiver;
 	private WifiManager.MulticastLock multicastLock;
 	private String currentUri = "";
+	private HashMap<String, String> currentHeaders = new HashMap<String, String>();
 	private String currentUriMetaData = "";
 	private String nextUri = "";
 	private String nextUriMetaData = "";
@@ -215,12 +217,14 @@ public class CastReceiverService extends Service {
 				}
 				synchronized (stateLock) {
 					currentUri = url;
+					currentHeaders = headers == null
+							? new HashMap<String, String>() : new HashMap<String, String>(headers);
 					positionMs = startSeconds * 1000L;
 					durationMs = 0;
 					transportState = "PLAYING";
 					positionAnchorMs = System.currentTimeMillis();
 				}
-				startPlaybackActivity(startSeconds);
+				startPlaybackActivity(startSeconds, headers);
 				notifyEventChange("AVTransport");
 			}
 
@@ -585,6 +589,7 @@ public class CastReceiverService extends Service {
 		if ("SetAVTransportURI".equals(action)) {
 			synchronized (stateLock) {
 				currentUri = unescape(xmlTag(body, "CurrentURI"));
+					currentHeaders = new HashMap<String, String>();
 				currentUriMetaData = unescape(xmlTag(body, "CurrentURIMetaData"));
 				nextUri = "";
 				nextUriMetaData = "";
@@ -664,15 +669,23 @@ public class CastReceiverService extends Service {
 	}
 
 	private void startPlaybackActivity() {
-		startPlaybackActivity(0);
+		startPlaybackActivity(0, null);
 	}
 
 	private void startPlaybackActivity(long startSeconds) {
+		startPlaybackActivity(startSeconds, null);
+	}
+
+	private void startPlaybackActivity(long startSeconds, HashMap<String, String> requestedHeaders) {
 		String uri;
 		int currentVolume;
+		HashMap<String, String> headers;
 		synchronized (stateLock) {
 			uri = currentUri;
 			currentVolume = volume;
+			headers = requestedHeaders == null
+					? new HashMap<String, String>(currentHeaders)
+					: new HashMap<String, String>(requestedHeaders);
 		}
 		if (uri.length() == 0) {
 			return;
@@ -680,6 +693,7 @@ public class CastReceiverService extends Service {
 		try {
 			Intent intent = new Intent(this, CastPlaybackActivity.class)
 					.putExtra(EXTRA_URL, uri)
+					.putExtra(EXTRA_HEADERS, headers)
 					.putExtra(EXTRA_VOLUME, currentVolume)
 					.putExtra(EXTRA_START_POSITION_SECONDS, startSeconds)
 					.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
