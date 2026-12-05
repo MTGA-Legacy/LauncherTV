@@ -18,6 +18,7 @@ MTGA LauncherTV 现在内置 Lelink v1 接收层，代码位于
 - Lelink v1 镜像：RTSP `GET`、`ANNOUNCE`、`SETUP`、`RECORD`、`TEARDOWN` 和私有 128 字节帧头；收到 `stream-time` 时按 HappyCast v1 规则解密 IDR 帧并转换为 Annex-B H.264；
 - 镜像 AAC-ELD 音轨：解析 44.1 kHz 双声道、每帧 480 个采样的 SDP；为 RTP/UDP 协商独立音频端口，按 RTP 序号去重后复用 API 19 `MediaCodec` 解码和 `AudioTrack` 输出；
 - H.264 SPS/PPS 配置、Annex-B 帧和 API19 `MediaCodec` 解码；
+- 镜像数据 TCP 连接会校验其发送端 IP 必须与视频 RTSP 会话相同，其他主机的连接会被关闭；
 - 与现有 DLNA、AirPlay 1 共用后台服务，但端口和发现协议相互独立。
 
 ## 当前边界

@@ -87,6 +87,7 @@ public final class LelinkReceiver {
 	private Thread mirrorThread;
 	private Thread discoveryThread;
 	private volatile boolean mirrorAudioSupported;
+	private volatile InetAddress mirrorPeerAddress;
 	private LelinkAudioReceiver mirrorAudioReceiver;
 	private int httpPort;
 	private int raopPort;
@@ -156,6 +157,7 @@ public final class LelinkReceiver {
 		raopServer = null;
 		mirrorServer = null;
 		discoverySocket = null;
+		mirrorPeerAddress = null;
 		notifyMirrorStopped();
 	}
 
@@ -501,6 +503,9 @@ public final class LelinkReceiver {
 						extra += "Transport: " + transport + ";server_port=" + audioPort
 								+ ";control_port=" + audioPort + ";timing_port=" + audioPort + "\r\n";
 					} else {
+						// The separate mirror data socket must belong to the same sender
+						// that negotiated this RTSP session.
+						mirrorPeerAddress = socket.getInetAddress();
 						extra += "Transport: RTP/AVP/TCP;unicast;mode=record;server_port=" + mirrorPort + "\r\n";
 					}
 				}
@@ -518,6 +523,7 @@ public final class LelinkReceiver {
 					callback.onMirrorConfig(new byte[0], new byte[0], 1920, 1080);
 				}
 				if ("TEARDOWN".equals(request.method)) {
+					mirrorPeerAddress = null;
 					notifyMirrorStopped();
 					break;
 				}
@@ -532,6 +538,12 @@ public final class LelinkReceiver {
 	private void handleMirrorData(Socket socket) {
 		byte[] mirrorIv = null;
 		try {
+			InetAddress expectedPeer = mirrorPeerAddress;
+			if (expectedPeer == null || !expectedPeer.equals(socket.getInetAddress())) {
+				Log.w(TAG, "Rejecting mirror data connection from "
+						+ socket.getInetAddress().getHostAddress());
+				return;
+			}
 			BufferedInputStream input = new BufferedInputStream(socket.getInputStream());
 			Request request = Request.read(input);
 			if (request == null) {
