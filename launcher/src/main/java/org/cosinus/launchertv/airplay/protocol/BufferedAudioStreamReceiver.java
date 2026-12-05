@@ -22,6 +22,7 @@ final class BufferedAudioStreamReceiver {
     private Thread thread;
     private volatile boolean running;
     private volatile Socket dataSocket;
+    private volatile int discardThroughSequence = -1;
     private long packetsReceived;
 
     BufferedAudioStreamReceiver(MediaKeys.AudioDecryptor decryptor, ReceiverListener listener) throws IOException {
@@ -77,9 +78,14 @@ final class BufferedAudioStreamReceiver {
         }
     }
 
-    /** Buffered streams are sender paced; clearing is done by tearing down and setting up again. */
+    /** Discards buffered RTP frames through the sequence requested by FLUSHBUFFERED. */
     void flush() {
-        ReceiverLog.d(TAG, "Buffered audio flush requested");
+        flush(-1);
+    }
+
+    void flush(int sequence) {
+        discardThroughSequence = sequence;
+        ReceiverLog.d(TAG, "Buffered audio flush through sequence " + sequence);
     }
 
     private void receive() {
@@ -121,6 +127,14 @@ final class BufferedAudioStreamReceiver {
     }
 
     private void deliver(byte[] packet) {
+        if (discardThroughSequence >= 0 && packet.length >= 4) {
+            int sequence = ((packet[1] & 0xff) << 16) | ((packet[2] & 0xff) << 8)
+                    | (packet[3] & 0xff);
+            if (sequence <= discardThroughSequence) {
+                return;
+            }
+            discardThroughSequence = -1;
+        }
         int payloadLength = packet.length - 12;
         byte[] tag = null;
         byte[] nonce = null;

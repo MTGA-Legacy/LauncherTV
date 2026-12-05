@@ -304,6 +304,9 @@ public final class AirPlayServer {
         MirrorStreamReceiver mirrorReceiver;
         AudioStreamReceiver audioReceiver;
         BufferedAudioStreamReceiver bufferedAudioReceiver;
+        long mirrorStreamId;
+        long audioStreamId;
+        long audioBufferSize;
         boolean announcedClient;
         boolean recorded;
         volatile boolean closed;
@@ -448,7 +451,8 @@ public final class AirPlayServer {
                     response.body("application/octet-stream", reply);
                 }
             } else if (method.equals("OPTIONS")) {
-                response.header("Public", "SETUP, RECORD, FLUSH, TEARDOWN, OPTIONS, GET_PARAMETER, SET_PARAMETER");
+                response.header("Public", "SETUP, RECORD, FLUSH, FLUSHBUFFERED, TEARDOWN, OPTIONS, "
+                        + "GET_PARAMETER, SET_PARAMETER, SETMAGICCOOKIE");
             } else if (method.equals("SETUP")) {
                 setup(request, response);
             } else if (method.equals("RECORD")) {
@@ -472,10 +476,28 @@ public final class AirPlayServer {
                     }
                 }
                 listener.onAudioFlush();
+            } else if (method.equals("FLUSHBUFFERED")) {
+                // Buffered AirPlay audio uses a separate TCP stream and has its own
+                // sequence range. The renderer queue must still be flushed immediately;
+                // the receiver then accepts the next framed packet as the new head.
+                synchronized (this) {
+                    if (bufferedAudioReceiver != null) {
+                        bufferedAudioReceiver.flush(bufferedFlushSequence(request));
+                    }
+                }
+                listener.onAudioFlush();
             } else if (method.equals("TEARDOWN")) {
                 teardown(request);
             } else if (method.equals("POST") && (path.equals("/feedback") || path.equals("/audioMode"))) {
-                // Heartbeat and audio mode hints need only an acknowledgement.
+                // AirPlay 2 feedback is also a stream inventory.  Returning the active
+                // descriptors lets the sender keep its RTP/control ports in sync after a
+                // reconnect or a packet loss recovery cycle.
+                if (path.equals("/feedback")) {
+                    response.body("application/x-apple-binary-plist", BinaryPropertyList.write(activeStreams()));
+                }
+            } else if (method.equals("SETMAGICCOOKIE")) {
+                // iOS 17 sends this RTSP keep-alive before the next feedback request.
+                // The cookie is opaque to a receiver, so a normal 200 response is enough.
             } else if (method.equals("POST") && path.equals("/play")) {
                 handleVideoPlay(request);
             } else if (method.equals("POST") && path.equals("/stop")) {
@@ -782,7 +804,9 @@ public final class AirPlayServer {
                     Map<String, Object> replyStream = new LinkedHashMap<>();
                     if (type == 110) {
                         long connectionIdentifier = longValue(stream.get("streamConnectionID"));
-                        MediaKeys.MirrorDecryptor decryptor = new MediaKeys.MirrorDecryptor(sessionKey, connectionIdentifier);
+                        mirrorStreamId = streamId(stream.get("streamID"));
+                        MediaKeys.MirrorDecryptor decryptor = new MediaKeys.MirrorDecryptor(
+                                sessionKey, connectionIdentifier);
                         synchronized (this) {
                             if (mirrorReceiver != null) mirrorReceiver.stop();
                             mirrorReceiver = new MirrorStreamReceiver(decryptor, listener);
@@ -790,6 +814,7 @@ public final class AirPlayServer {
                             replyStream.put("dataPort", (long) mirrorReceiver.localPort());
                         }
                         replyStream.put("type", 110L);
+                        replyStream.put("streamID", mirrorStreamId);
                         listener.onMirroringStarted();
                         ReceiverLog.i(TAG, "Mirroring stream on port " + replyStream.get("dataPort"));
                     } else if (type == 96 || type == 103) {
@@ -801,6 +826,8 @@ public final class AirPlayServer {
                         }
                         boolean usingScreen = Boolean.TRUE.equals(stream.get("usingScreen"));
                         int clientControlPort = (int) longValue(stream.get("controlPort"));
+                        audioStreamId = streamId(stream.get("streamID"));
+                        audioBufferSize = longValue(stream.get("audioBufferSize"));
                         ReceiverLog.i(TAG, "Audio stream ct=" + compressionType + " spf=" + samplesPerFrame
                                 + " sr=" + sampleRate
                                 + " audioFormat=0x" + Long.toHexString(longValue(stream.get("audioFormat")))
@@ -835,8 +862,8 @@ public final class AirPlayServer {
                                 bufferedAudioReceiver.start();
                                 replyStream.put("dataPort", (long) bufferedAudioReceiver.dataPort());
                                 replyStream.put("controlPort", (long) bufferedAudioReceiver.controlPort());
-                                replyStream.put("streamID", bufferedAudioReceiver.streamId());
-                                replyStream.put("audioBufferSize", longValue(stream.get("audioBufferSize")));
+                                replyStream.put("streamID", audioStreamId);
+                                replyStream.put("audioBufferSize", audioBufferSize);
                             } else {
                                 audioReceiver = new AudioStreamReceiver(decryptor, listener, socket.getInetAddress(),
                                         clientControlPort, reorderWindow);
@@ -846,6 +873,8 @@ public final class AirPlayServer {
                                 replyStream.put("controlPort", (long) audioReceiver.controlPort());
                             }
                         }
+                        replyStream.put("streamID", audioStreamId);
+                        replyStream.put("audioBufferSize", audioBufferSize);
                         replyStream.put("type", type);
                     } else {
                         ReceiverLog.w(TAG, "SETUP for unknown stream type " + type);
@@ -856,6 +885,65 @@ public final class AirPlayServer {
                 reply.put("streams", replyStreams);
             }
             response.body("application/x-apple-binary-plist", BinaryPropertyList.write(reply));
+        }
+
+        /** Descriptors returned by AirPlay 2 POST /feedback. */
+        private Map<String, Object> activeStreams() {
+            Map<String, Object> result = new LinkedHashMap<>();
+            List<Object> streams = new ArrayList<>();
+            synchronized (this) {
+                if (mirrorReceiver != null) {
+                    Map<String, Object> stream = new LinkedHashMap<>();
+                    stream.put("type", 110L);
+                    stream.put("streamID", mirrorStreamId);
+                    stream.put("dataPort", (long) mirrorReceiver.localPort());
+                    streams.add(stream);
+                }
+                if (audioReceiver != null) {
+                    Map<String, Object> stream = new LinkedHashMap<>();
+                    stream.put("type", 96L);
+                    stream.put("streamID", audioStreamId);
+                    stream.put("dataPort", (long) audioReceiver.dataPort());
+                    stream.put("controlPort", (long) audioReceiver.controlPort());
+                    stream.put("audioBufferSize", audioBufferSize);
+                    streams.add(stream);
+                }
+                if (bufferedAudioReceiver != null) {
+                    Map<String, Object> stream = new LinkedHashMap<>();
+                    stream.put("type", 103L);
+                    stream.put("streamID", audioStreamId);
+                    stream.put("dataPort", (long) bufferedAudioReceiver.dataPort());
+                    stream.put("controlPort", (long) bufferedAudioReceiver.controlPort());
+                    stream.put("audioBufferSize", audioBufferSize);
+                    streams.add(stream);
+                }
+            }
+            if (!streams.isEmpty()) {
+                result.put("streams", streams);
+            }
+            return result;
+        }
+
+        private long streamId(Object value) {
+            long requested = longValue(value);
+            if (requested != 0) {
+                return requested;
+            }
+            return (System.nanoTime() ^ socket.getPort()) & 0xffffffffL;
+        }
+
+        private int bufferedFlushSequence(ControlMessage request) {
+            if (request.body.length == 0) {
+                return -1;
+            }
+            try {
+                Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
+                Object value = body.get("flushUntilSeq");
+                return value instanceof Number ? ((Number) value).intValue() & 0xFFFFFF : -1;
+            } catch (RuntimeException error) {
+                ReceiverLog.d(TAG, "Ignoring malformed FLUSHBUFFERED body");
+                return -1;
+            }
         }
 
         private void setParameter(ControlMessage request) {
@@ -912,6 +1000,13 @@ public final class AirPlayServer {
                         && timingClient != null) {
                     timingClient.stop();
                     timingClient = null;
+                }
+                if (audioReceiver == null && bufferedAudioReceiver == null) {
+                    audioStreamId = 0;
+                    audioBufferSize = 0;
+                }
+                if (mirrorReceiver == null) {
+                    mirrorStreamId = 0;
                 }
             }
         }
