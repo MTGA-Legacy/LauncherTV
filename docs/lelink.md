@@ -10,6 +10,7 @@ MTGA LauncherTV 现在内置 Lelink v1 接收层，代码位于
 - UDP `25353` 的 `magic-number:PTBL` 发现和 `vv=0` 接收端公告；
 - HTTP URL 推送：`/server-info`、`/play`、`/send_videoInfo`；JSON 推送中的 `header`/`headers`
   以及 `User-Agent`、`Referer`、`Cookie` 等请求头会随 URL 传给 API19 `MediaPlayer`；
+- 发现同时兼容 UDP `25353` PTBL 和 `_leboremote._tcp.local` mDNS；
 - 能力探测兼容：`/lelink-player-info`、`/lelink-playinfo`、`/lelink-info`、`/playback-info`；
 - 播放控制：`/rate`、`/scrub`、`/stop`、`/app_stop_url`、`/close_cast`；
 - `/reverse` 长连接事件通道：101 升级后持续发送 ready 状态；`/scrub` 同时接受查询参数和正文参数；

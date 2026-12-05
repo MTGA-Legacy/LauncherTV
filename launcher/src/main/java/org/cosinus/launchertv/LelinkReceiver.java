@@ -10,9 +10,6 @@ package org.cosinus.launchertv;
 
 import android.util.Log;
 
-import org.json.JSONException;
-import org.json.JSONObject;
-
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
@@ -21,6 +18,7 @@ import java.io.InputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -36,6 +34,10 @@ import java.util.UUID;
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+
+import org.cosinus.launchertv.airplay.protocol.MulticastDnsResponder;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /** Lelink v1 discovery, URL control and H.264 mirror receiver. */
 public final class LelinkReceiver {
@@ -71,6 +73,7 @@ public final class LelinkReceiver {
 	private ServerSocket raopServer;
 	private ServerSocket mirrorServer;
 	private DatagramSocket discoverySocket;
+	private MulticastDnsResponder mdnsResponder;
 	private Thread httpThread;
 	private Thread raopThread;
 	private Thread mirrorThread;
@@ -120,6 +123,7 @@ public final class LelinkReceiver {
 					runDiscovery();
 				}
 			});
+			startMdns();
 			Log.i(TAG, "Lelink v1 listening http=" + httpPort + " raop=" + raopPort
 					+ " mirror=" + mirrorPort);
 		} catch (IOException exception) {
@@ -134,11 +138,46 @@ public final class LelinkReceiver {
 		close(raopServer);
 		close(mirrorServer);
 		close(discoverySocket);
+		if (mdnsResponder != null) {
+			mdnsResponder.stop();
+			mdnsResponder = null;
+		}
 		httpServer = null;
 		raopServer = null;
 		mirrorServer = null;
 		discoverySocket = null;
 		callback.onMirrorStopped();
+	}
+
+	private void startMdns() {
+		try {
+			InetAddress address = InetAddress.getByName(advertisedAddress);
+			Map<String, String> txt = new java.util.LinkedHashMap<String, String>();
+			txt.put("port", Integer.toString(httpPort));
+			txt.put("version", "1");
+			txt.put("w", "1920");
+			txt.put("h", "1080");
+			txt.put("remote", "1");
+			txt.put("lelinkport", Integer.toString(httpPort));
+			txt.put("devicemac", deviceMac);
+			txt.put("channel", "5.0");
+			txt.put("feature", "0");
+			txt.put("lebofeature", "0");
+			txt.put("ver", "3.18.99");
+			txt.put("vv", "0");
+			txt.put("devicename", "MTGA LauncherTV");
+			java.util.List<MulticastDnsResponder.Service> services =
+					new java.util.ArrayList<MulticastDnsResponder.Service>();
+			services.add(new MulticastDnsResponder.Service("MTGA LauncherTV", "_leboremote._tcp.local",
+					httpPort, MulticastDnsResponder.encodeTxtRecord(txt)));
+			NetworkInterface network = NetworkInterface.getByInetAddress(address);
+			mdnsResponder = new MulticastDnsResponder(address, network,
+					"Lelink-" + deviceId.replace("-", "") + ".local", services);
+			mdnsResponder.start();
+		} catch (Exception exception) {
+			Log.w(TAG, "Lelink mDNS discovery unavailable; UDP discovery remains active", exception);
+			mdnsResponder = null;
+		}
 	}
 
 	private Thread startThread(String name, Runnable runnable) {
