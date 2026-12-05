@@ -39,7 +39,6 @@ final class AudioStreamReceiver {
     private int nextSequence;
     private int highestSequence;
     private int resendSequence;
-    private int controlSequence;
 
     private long packetsDelivered;
     private long packetsSkipped;
@@ -342,14 +341,16 @@ final class AudioStreamReceiver {
     private void sendResendRequest(int firstSequence, int count) {
         byte[] request = new byte[8];
         request[0] = (byte) 0x80;
-        request[1] = (byte) (0x55 | 0x80);
-        request[2] = (byte) (controlSequence >> 8);
-        request[3] = (byte) controlSequence;
+        request[1] = (byte) 0xD5; // RTCP AirPlay retransmit request.
+        // AirPlay uses the RTCP length field as a fixed 8-byte request marker.
+        // Bytes 2..3 are not a receiver-local sequence number; putting one
+        // there makes senders parse the missing range at the wrong offset.
+        request[2] = 0;
+        request[3] = 2;
         request[4] = (byte) (firstSequence >> 8);
         request[5] = (byte) firstSequence;
         request[6] = (byte) (count >> 8);
         request[7] = (byte) count;
-        controlSequence = (controlSequence + 1) & 0xFFFF;
         resendsRequested++;
         try {
             controlSocket.send(new DatagramPacket(request, request.length, clientAddress, clientControlPort));
