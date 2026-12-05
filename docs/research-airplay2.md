@@ -97,6 +97,7 @@ playDelay = (frameRtpTime - anchorRtpTime) / sampleRate - elapsedMonotonic
 - 现代 `streamConnections` 会按请求布局返回 RTP/RTCP 端口；平面布局继续只返回 `dataPort`/`controlPort`。RTP 请求中的 `streamConnectionKeyUseStreamEncryptionKey` 只用于协商，响应不回显该布尔键。
 - 已加入可选 MediaDataControl 接收端：仅当 HAP 音频请求带 `streamConnectionKeyEncryptionSeed` 时创建端口，按 `DataStream-Salt` 派生方向密钥，读取加密 `raup`/`rrmt` 报告并对 `sync` 返回 `rply`。该实现保持初始延迟，不实施动态延迟调节。
 - HAP 配对、加密 event socket、`SETPEERS`/`SETPEERSX`、`SETRATEANCHORTIME` 和 `rate=0/1` 控制已接入；event 通道按 RTSP 会话释放。
+- HAP 第二阶段只带 `streams`/`shk` 的 SETUP 也会登记为活动 RTSP 会话，事件端口不会因为缺少旧式 `ekey/eiv` 而被误拒绝。
 - PTP 会话的 `RECORD` 响应返回 `Audio-Latency: 0`；AirPlay 1 旧链路继续返回原有的 `11025`。
 - 加密 event 通道现可处理 `updateInfo` 与 `updateTimingPeerInfo`；后者会使本地 PTP 估算等待新 timeline 的下一条 RTCP announce。空闲连接由 TCP keepalive 保持，sender 主动命令仍逐条返回 200。
 - 响应带接收端单调时钟时间头；音频控制口解析 `0xD7` 的 sender RTP、发送端单调纳秒时钟、play-at RTP 与 Clock Identity。Clock Identity 与 anchor timeline ID 匹配且样本不旧时，使用单向收包偏移估算播放锚点；否则退回命令到达锚点。

@@ -1110,6 +1110,11 @@ public final class AirPlayServer {
                 }
             }
             if (streams instanceof List) {
+                // Native HAP stream SETUP may contain only `streams` and an
+                // audio/video `shk`; it does not repeat the legacy ekey/eiv
+                // pair. Claim the RTSP owner here so its event channel and
+                // teardown lifecycle are attached to the same session.
+                claimStreaming(this);
                 boolean hasNativeAudioKey = false;
                 for (Object item : (List<?>) streams) {
                     if (item instanceof Map && ((Map<?, ?>) item).get("shk") instanceof byte[]) {
