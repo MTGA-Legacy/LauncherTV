@@ -296,7 +296,7 @@ public final class AirPlayServer {
                 response.body("application/x-apple-binary-plist", BinaryPropertyList.write(info(request)));
             } else if (method.equals("POST") && path.equals("/pair-setup")) {
                 if (isHapTlv(request)) {
-                    response.body("application/octet-stream", hapPairing.handlePairSetup(request.body));
+                    response.body("application/pairing+tlv8", hapPairing.handlePairSetup(request.body));
                 } else {
                     if (request.body.length != 32) {
                         ReceiverLog.w(TAG, "pair-setup with " + request.body.length
@@ -306,7 +306,7 @@ public final class AirPlayServer {
                 }
             } else if (method.equals("POST") && path.equals("/pair-verify")) {
                 if (isHapTlv(request)) {
-                    response.body("application/octet-stream", hapPairing.handlePairVerify(request.body));
+                    response.body("application/pairing+tlv8", hapPairing.handlePairVerify(request.body));
                 } else {
                     byte[] reply = pairing.pairVerify(request.body);
                     if (request.body.length > 0 && request.body[0] == 0 && !pairing.isVerified()) {
