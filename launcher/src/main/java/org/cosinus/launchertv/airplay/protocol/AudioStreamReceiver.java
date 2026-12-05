@@ -136,7 +136,7 @@ final class AudioStreamReceiver {
                 // 0x54 sync packets map RTP time to NTP time; playback here is arrival-paced.
                 continue;
             }
-            if (type == 0x60) {
+            if (type == 0x60 || type == 0x61) {
                 packetsReceived++;
                 enqueue(buffer, 0, length);
             }
@@ -189,9 +189,37 @@ final class AudioStreamReceiver {
             System.arraycopy(packet, offset + 12 + payloadLength, tag, 0, tag.length);
             System.arraycopy(packet, offset + 12 + payloadLength + tag.length, nonce, 0, nonce.length);
         }
+        int redundantBytes = 0;
+        int payloadOffset = offset + 12;
+        if ((packet[offset + 1] & 0x7f) == 0x61) {
+            int headerOffset = payloadOffset;
+            int remainingHeaders = payloadLength;
+            while (remainingHeaders > 0) {
+                int first = packet[headerOffset] & 0xff;
+                if ((first & 0x80) == 0) {
+                    headerOffset += 1;
+                    remainingHeaders -= 1;
+                    break;
+                }
+                if (remainingHeaders < 4) {
+                    return;
+                }
+                int blockLength = ((packet[headerOffset + 2] & 0x03) << 8)
+                        | (packet[headerOffset + 3] & 0xff);
+                redundantBytes += blockLength;
+                headerOffset += 4;
+                remainingHeaders -= 4;
+            }
+            if (remainingHeaders < 0 || headerOffset > payloadOffset + payloadLength
+                    || redundantBytes > payloadLength - (headerOffset - payloadOffset)) {
+                return;
+            }
+            payloadOffset = headerOffset;
+            payloadLength -= headerOffset - (offset + 12);
+        }
         byte[] payload = new byte[payloadLength];
-        System.arraycopy(packet, offset + 12, payload, 0, payload.length);
-        slots[slot] = new Packet(payload, tag, nonce, aad);
+        System.arraycopy(packet, payloadOffset, payload, 0, payload.length);
+        slots[slot] = new Packet(payload, tag, nonce, aad, redundantBytes);
         slotSequence[slot] = sequence;
         slotTimestamp[slot] = timestamp;
         if ((short) (sequence - highestSequence) > 0) {
@@ -280,6 +308,14 @@ final class AudioStreamReceiver {
             ReceiverLog.e(TAG, "Audio decryption failed", error);
             return;
         }
+        if (packet.redundantBytes > 0) {
+            if (packet.redundantBytes >= payload.length) {
+                return;
+            }
+            byte[] current = new byte[payload.length - packet.redundantBytes];
+            System.arraycopy(payload, packet.redundantBytes, current, 0, current.length);
+            payload = current;
+        }
         packetsDelivered++;
         long now = System.currentTimeMillis();
         if (now - lastReport > 5000) {
@@ -297,12 +333,14 @@ final class AudioStreamReceiver {
         final byte[] tag;
         final byte[] nonce;
         final byte[] aad;
+        final int redundantBytes;
 
-        Packet(byte[] payload, byte[] tag, byte[] nonce, byte[] aad) {
+        Packet(byte[] payload, byte[] tag, byte[] nonce, byte[] aad, int redundantBytes) {
             this.payload = payload;
             this.tag = tag;
             this.nonce = nonce;
             this.aad = aad;
+            this.redundantBytes = redundantBytes;
         }
     }
 }
