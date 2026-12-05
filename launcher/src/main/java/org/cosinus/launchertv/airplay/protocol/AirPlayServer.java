@@ -171,6 +171,10 @@ public final class AirPlayServer {
                 owner.handleEvent(request);
                 ControlMessage.Response response = new ControlMessage.Response();
                 response.header("Server", "AirTunes/" + ReceiverConfiguration.SOURCE_VERSION);
+                // AirPlay controllers use this acknowledgement as the event-channel
+                // keepalive. Returning a zero latency avoids making the remote
+                // control path look like a media stream.
+                response.header("Audio-Latency", "0");
                 String cseq = request.header("CSeq");
                 if (cseq != null) {
                     response.header("CSeq", cseq);

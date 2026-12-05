@@ -97,40 +97,47 @@ final class BufferedAudioStreamReceiver {
     }
 
     private void receive() {
-        try {
-            Socket socket = dataServer.accept();
-            dataSocket = socket;
-            DataInputStream input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
-            while (running) {
-                int high;
-                try {
-                    high = input.readUnsignedByte();
-                } catch (EOFException end) {
-                    break;
+        while (running) {
+            Socket socket = null;
+            try {
+                // A sender may close and recreate the buffered stream after a seek,
+                // route change, or Wi-Fi handover. Keep the listening socket alive so
+                // the same SETUP can recover without restarting the receiver service.
+                socket = dataServer.accept();
+                dataSocket = socket;
+                DataInputStream input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+                while (running) {
+                    int high;
+                    try {
+                        high = input.readUnsignedByte();
+                    } catch (EOFException end) {
+                        break;
+                    }
+                    int low = input.readUnsignedByte();
+                    // Buffered AirPlay frames use a two-byte big-endian length
+                    // prefix. The count includes those two prefix bytes.
+                    int framedLength = (high << 8) | low;
+                    int packetLength = framedLength - 2;
+                    if (packetLength < 12 || packetLength > MAXIMUM_PACKET) {
+                        throw new IOException("Invalid buffered RTP frame length " + framedLength);
+                    }
+                    byte[] packet = new byte[packetLength];
+                    input.readFully(packet);
+                    deliver(packet);
                 }
-                int low = input.readUnsignedByte();
-                // Buffered AirPlay frames use a two-byte big-endian length
-                // prefix. The count includes those two prefix bytes.
-                int framedLength = (high << 8) | low;
-                int packetLength = framedLength - 2;
-                if (packetLength < 12 || packetLength > MAXIMUM_PACKET) {
-                    throw new IOException("Invalid buffered RTP frame length " + framedLength);
+            } catch (IOException error) {
+                if (running) {
+                    ReceiverLog.w(TAG, "Buffered audio receive failed", error);
                 }
-                byte[] packet = new byte[packetLength];
-                input.readFully(packet);
-                deliver(packet);
-            }
-        } catch (IOException error) {
-            if (running) {
-                ReceiverLog.w(TAG, "Buffered audio receive failed", error);
-            }
-        } finally {
-            Socket socket = dataSocket;
-            dataSocket = null;
-            if (socket != null) {
-                try {
-                    socket.close();
-                } catch (IOException ignored) {
+            } finally {
+                if (dataSocket == socket) {
+                    dataSocket = null;
+                }
+                if (socket != null) {
+                    try {
+                        socket.close();
+                    } catch (IOException ignored) {
+                    }
                 }
             }
         }
