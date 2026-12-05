@@ -636,7 +636,6 @@ public final class AirPlayServer {
         }
 
         private Map<String, Object> info(ControlMessage request) {
-            Map<String, Object> info = new LinkedHashMap<>();
             String qualifier = null;
             String contentType = request.header("Content-Type");
             if (contentType != null && contentType.contains("apple-binary-plist") && request.body.length > 0) {
@@ -646,14 +645,21 @@ public final class AirPlayServer {
                 }
             }
             if ("txtAirPlay".equals(qualifier)) {
+                Map<String, Object> info = new LinkedHashMap<>();
                 info.put("txtAirPlay", airPlayTxtRecord);
+                return info;
             } else if ("txtRAOP".equals(qualifier)) {
+                Map<String, Object> info = new LinkedHashMap<>();
                 info.put("txtRAOP", raopTxtRecord);
-            }
-            if (contentType != null) {
                 return info;
             }
 
+            return receiverInfo(request.header("CSeq") != null);
+        }
+
+        /** Full receiver information used by GET /info and combined control SETUP. */
+        private Map<String, Object> receiverInfo(boolean detailed) {
+            Map<String, Object> info = new LinkedHashMap<>();
             String deviceIdentifier = configuration.deviceIdentifierText(true);
             info.put("deviceID", deviceIdentifier);
             info.put("macAddress", deviceIdentifier);
@@ -667,7 +673,7 @@ public final class AirPlayServer {
             info.put("sourceVersion", ReceiverConfiguration.SOURCE_VERSION);
             info.put("keepAliveSendStatsAsBody", Boolean.TRUE);
             info.put("model", ReceiverConfiguration.MODEL);
-            if (request.header("CSeq") == null) {
+            if (!detailed) {
                 return info;
             }
             info.put("initialVolume", -15.0);
@@ -783,6 +789,11 @@ public final class AirPlayServer {
             if (!(streams instanceof List)) {
                 // Native AirPlay 2 sends a session SETUP before the stream SETUP.
                 reply.put("eventPort", (long) eventPort());
+                if (Boolean.TRUE.equals(body.get("combinedGetInfoWithControlSetup"))) {
+                    // Modern iOS/macOS clients request the ordinary receiver info in
+                    // the control SETUP response instead of issuing a second /info.
+                    reply.put("info", receiverInfo(true));
+                }
             }
             if (streams instanceof List) {
                 boolean hasNativeAudioKey = false;
@@ -812,6 +823,7 @@ public final class AirPlayServer {
                             mirrorReceiver = new MirrorStreamReceiver(decryptor, listener);
                             mirrorReceiver.start();
                             replyStream.put("dataPort", (long) mirrorReceiver.localPort());
+                            addRtpStreamConnection(replyStream, mirrorReceiver.localPort());
                         }
                         replyStream.put("type", 110L);
                         replyStream.put("streamID", mirrorStreamId);
@@ -825,7 +837,7 @@ public final class AirPlayServer {
                             sampleRate = 44100;
                         }
                         boolean usingScreen = Boolean.TRUE.equals(stream.get("usingScreen"));
-                        int clientControlPort = (int) longValue(stream.get("controlPort"));
+                        int clientControlPort = streamPort(stream, "streamConnectionTypeRTCP", "controlPort");
                         audioStreamId = streamId(stream.get("streamID"));
                         audioBufferSize = longValue(stream.get("audioBufferSize"));
                         ReceiverLog.i(TAG, "Audio stream ct=" + compressionType + " spf=" + samplesPerFrame
@@ -862,6 +874,8 @@ public final class AirPlayServer {
                                 bufferedAudioReceiver.start();
                                 replyStream.put("dataPort", (long) bufferedAudioReceiver.dataPort());
                                 replyStream.put("controlPort", (long) bufferedAudioReceiver.controlPort());
+                                addStreamConnections(replyStream, bufferedAudioReceiver.dataPort(),
+                                        bufferedAudioReceiver.controlPort());
                                 replyStream.put("streamID", audioStreamId);
                                 replyStream.put("audioBufferSize", audioBufferSize);
                             } else {
@@ -871,6 +885,8 @@ public final class AirPlayServer {
                                 audioReceiver.start();
                                 replyStream.put("dataPort", (long) audioReceiver.dataPort());
                                 replyStream.put("controlPort", (long) audioReceiver.controlPort());
+                                addStreamConnections(replyStream, audioReceiver.dataPort(),
+                                        audioReceiver.controlPort());
                             }
                         }
                         replyStream.put("streamID", audioStreamId);
@@ -897,6 +913,7 @@ public final class AirPlayServer {
                     stream.put("type", 110L);
                     stream.put("streamID", mirrorStreamId);
                     stream.put("dataPort", (long) mirrorReceiver.localPort());
+                    addRtpStreamConnection(stream, mirrorReceiver.localPort());
                     streams.add(stream);
                 }
                 if (audioReceiver != null) {
@@ -905,6 +922,7 @@ public final class AirPlayServer {
                     stream.put("streamID", audioStreamId);
                     stream.put("dataPort", (long) audioReceiver.dataPort());
                     stream.put("controlPort", (long) audioReceiver.controlPort());
+                    addStreamConnections(stream, audioReceiver.dataPort(), audioReceiver.controlPort());
                     stream.put("audioBufferSize", audioBufferSize);
                     streams.add(stream);
                 }
@@ -914,6 +932,8 @@ public final class AirPlayServer {
                     stream.put("streamID", audioStreamId);
                     stream.put("dataPort", (long) bufferedAudioReceiver.dataPort());
                     stream.put("controlPort", (long) bufferedAudioReceiver.controlPort());
+                    addStreamConnections(stream, bufferedAudioReceiver.dataPort(),
+                            bufferedAudioReceiver.controlPort());
                     stream.put("audioBufferSize", audioBufferSize);
                     streams.add(stream);
                 }
@@ -922,6 +942,42 @@ public final class AirPlayServer {
                 result.put("streams", streams);
             }
             return result;
+        }
+
+        /** Reads a modern nested stream port, falling back to the flat field. */
+        private int streamPort(Map<String, Object> stream, String connectionType, String flatKey) {
+            Object connections = stream.get("streamConnections");
+            if (connections instanceof Map) {
+                Object descriptor = ((Map<?, ?>) connections).get(connectionType);
+                if (descriptor instanceof Map) {
+                    long port = longValue(((Map<?, ?>) descriptor).get("streamConnectionKeyPort"));
+                    if (port > 0 && port <= 65535) {
+                        return (int) port;
+                    }
+                }
+            }
+            long port = longValue(stream.get(flatKey));
+            return port > 0 && port <= 65535 ? (int) port : 0;
+        }
+
+        /** Publishes both AirPlay 1 style and modern stream connection ports. */
+        private void addStreamConnections(Map<String, Object> stream, int dataPort, int controlPort) {
+            Map<String, Object> connections = new LinkedHashMap<>();
+            Map<String, Object> rtp = new LinkedHashMap<>();
+            rtp.put("streamConnectionKeyPort", (long) dataPort);
+            Map<String, Object> rtcp = new LinkedHashMap<>();
+            rtcp.put("streamConnectionKeyPort", (long) controlPort);
+            connections.put("streamConnectionTypeRTP", rtp);
+            connections.put("streamConnectionTypeRTCP", rtcp);
+            stream.put("streamConnections", connections);
+        }
+
+        private void addRtpStreamConnection(Map<String, Object> stream, int dataPort) {
+            Map<String, Object> connections = new LinkedHashMap<>();
+            Map<String, Object> rtp = new LinkedHashMap<>();
+            rtp.put("streamConnectionKeyPort", (long) dataPort);
+            connections.put("streamConnectionTypeRTP", rtp);
+            stream.put("streamConnections", connections);
         }
 
         private long streamId(Object value) {
