@@ -507,6 +507,11 @@ public final class AirPlayServer {
                     }
                     response.body("application/octet-stream", pairing.pairSetup());
                 }
+            } else if (method.equals("POST") && path.equals("/pair-pin-start")) {
+                // AirPlay clients use this endpoint before normal HAP pairing to
+                // ask the receiver to show its PIN. This receiver uses the fixed
+                // development PIN 3939, so the request is intentionally a no-op.
+                ReceiverLog.i(TAG, "AirPlay pair-pin-start acknowledged");
             } else if (method.equals("POST") && path.equals("/pair-verify")) {
                 if (isHapTlv(request)) {
                     response.body("application/pairing+tlv8", hapPairing.handlePairVerify(request.body));
@@ -1023,7 +1028,9 @@ public final class AirPlayServer {
                         break;
                     }
                 }
-                if (sessionKey == null && !hasNativeAudioKey) {
+                // HAP video SETUP may omit a second `shk`; the pair-verify or
+                // transient SRP secret is already enough to derive its video key.
+                if (sessionKey == null && hapPairing.sharedSecret() == null && !hasNativeAudioKey) {
                     throw new IllegalStateException("Stream SETUP before session SETUP");
                 }
                 List<Object> replyStreams = new ArrayList<>();
@@ -1034,8 +1041,11 @@ public final class AirPlayServer {
                     long type = longValue(stream.get("type"));
                     Map<String, Object> replyStream = new LinkedHashMap<>();
                     if (type == 110) {
-                        long connectionIdentifier = longValue(stream.get("streamConnectionID"));
                         mirrorStreamId = streamId(stream.get("streamID"));
+                        long connectionIdentifier = longValue(stream.get("streamConnectionID"));
+                        if (connectionIdentifier == 0) {
+                            connectionIdentifier = mirrorStreamId;
+                        }
                         byte[] hapSecret = hapPairing.sharedSecret();
                         MediaKeys.MirrorDecryptor decryptor;
                         if (hapSecret != null) {

@@ -32,6 +32,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 能力声明现在打开已实现的 buffered audio、PTP timing、现代 `streamConnections` 和 RFC2198 冗余；HEVC 仍关闭，避免 API 19 渲染器选择未实现的编码路径；实时 RTP 的 RFC2198 清晰头会在解密前剥离，随后只把主帧送入解码器；
 - AirPlay 2 每个 HTTP/RTSP 响应都会带接收端单调时钟时间和实际处理耗时；音频控制通道会解析 `0xD7` PTP announce，并在时钟身份匹配且样本新鲜时把 `SETRATEANCHORTIME` 的 network time 估算到本机播放时刻，否则回退到收到命令时的本机锚点；该单向估算仍有网络延迟误差；
 - AirPlay 2 加密事件通道按 RTSP 会话持有并随会话关闭，`play`/`paus` 会控制原生音频播放，`stop` 会结束当前镜像和音频接收流；`spos` 目前只控制 URL 视频，原生音频 seek 尚未接入；
+- HAP 普通配对的 `/pair-pin-start` 请求会返回成功；当前接收端使用固定 PIN `3939`，不会在电视上弹出动态 PIN 页面；Transient Pairing 仍按 SRP M1–M4 直接切换加密控制通道；
 - AirPlay 2 事件通道建立后会主动发送一次 `updateInfo`，并接受发送端后续的事件命令；镜像视频数据端口支持同一会话断线重连；
 - 镜像 AVCC access unit 会剥离 AUD、SPS、PPS 后再送入 API 19 解码器；发送端在帧内更新参数集时，会先刷新解码器配置再交付视频帧；
 - 原生 AirPlay 音量设置会同步到 `GET_PARAMETER` 查询响应，发送端读取时不会再看到固定的最大音量；
