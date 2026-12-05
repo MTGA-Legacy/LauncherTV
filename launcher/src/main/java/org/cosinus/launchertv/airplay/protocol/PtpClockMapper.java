@@ -1,5 +1,7 @@
 package org.cosinus.launchertv.airplay.protocol;
 
+import java.math.BigInteger;
+
 /** Estimates a sender PTP timeline offset from its RTCP time announcements. */
 final class PtpClockMapper {
 
@@ -46,16 +48,36 @@ final class PtpClockMapper {
     }
 
     synchronized Long toLocalMonotonicNanos(long timelineId, long seconds, long fraction) {
+        return toLocalMonotonicNanos(timelineId, seconds, fraction, 32);
+    }
+
+    /** Converts a SETRATEANCHORTIME network time whose fraction is unsigned 64.64. */
+    synchronized Long toLocalMonotonicNanos64(long timelineId, long seconds, long fraction) {
+        return toLocalMonotonicNanos(timelineId, seconds, fraction, 64);
+    }
+
+    private Long toLocalMonotonicNanos(long timelineId, long seconds, long fraction, int fractionBits) {
         long nowNanos = System.nanoTime();
         if (!valid || timelineId != clockIdentity
                 || nowNanos - lastSampleLocalNanos > SAMPLE_MAX_AGE_NANOS
                 || seconds < 0 || seconds > Long.MAX_VALUE / NANOS_PER_SECOND) {
             return null;
         }
-        // AirPlay carries the fractional seconds as an unsigned 32.32 value.
-        // The product stays below Long.MAX_VALUE (2^32 * 1e9), so keep the
-        // conversion integer-only on API 19 and avoid losing the low bits.
-        long fractionNanos = (fraction * NANOS_PER_SECOND) >>> 32;
+        long fractionNanos;
+        if (fractionBits == 32) {
+            // RTCP PTP announce carries a 32.32 fixed-point fraction.
+            fractionNanos = (fraction * NANOS_PER_SECOND) >>> 32;
+        } else {
+            // SETRATEANCHORTIME carries the fractional part as an unsigned
+            // 64-bit value (units of 1/2^64 s). BigInteger keeps the high bit
+            // correct on API 19 where long arithmetic is signed.
+            byte[] bytes = new byte[8];
+            for (int index = 0; index < 8; index++) {
+                bytes[7 - index] = (byte) (fraction >>> (index * 8));
+            }
+            fractionNanos = BigInteger.valueOf(NANOS_PER_SECOND)
+                    .multiply(new BigInteger(1, bytes)).shiftRight(64).longValue();
+        }
         long networkNanos = seconds * NANOS_PER_SECOND;
         if (networkNanos > Long.MAX_VALUE - fractionNanos) {
             return null;

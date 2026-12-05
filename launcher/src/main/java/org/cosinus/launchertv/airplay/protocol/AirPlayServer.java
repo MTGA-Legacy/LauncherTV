@@ -723,7 +723,7 @@ public final class AirPlayServer {
                         + " rtpTime=" + anchorRtpTime + " networkTime="
                         + anchorNetworkTimeSeconds + "." + anchorNetworkTimeFraction);
                 if (anchorRate == 0L || anchorRate == 1L) {
-                    Long mappedTime = ptpClockMapper.toLocalMonotonicNanos(anchorNetworkTimeId,
+                    Long mappedTime = ptpClockMapper.toLocalMonotonicNanos64(anchorNetworkTimeId,
                             anchorNetworkTimeSeconds, anchorNetworkTimeFraction);
                     long localAnchorNanos = mappedTime != null ? mappedTime : System.nanoTime();
                     listener.onAudioRateAnchor((float) anchorRate, anchorRtpTime, localAnchorNanos);

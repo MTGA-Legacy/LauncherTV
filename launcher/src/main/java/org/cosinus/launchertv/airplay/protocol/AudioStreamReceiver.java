@@ -176,18 +176,16 @@ final class AudioStreamReceiver {
         }
 
         long senderRtpTimestamp = readUnsignedInt(packet, 4);
-        long ptpSeconds = readUnsignedInt(packet, 8);
-        long ptpFraction = readUnsignedInt(packet, 12);
-        if (ptpSeconds > Long.MAX_VALUE / 1000000000L) {
-            return;
-        }
-        long senderPtpNanos = ptpSeconds * 1000000000L
-                + ((ptpFraction * 1000000000L) >>> 32);
+        // AirPlay 2 PTP announce carries the sender's monotonic clock as a
+        // big-endian 64-bit nanosecond value at bytes 8..15. It is not the
+        // 32.32 fixed-point timestamp used by the legacy NTP packet.
+        long senderPtpNanos = readLong(packet, 8);
         long playAtRtpTimestamp = readUnsignedInt(packet, 16);
         long clockIdentity = readLong(packet, 20);
         ptpClockMapper.observe(clockIdentity, senderPtpNanos, localReceiveNanos);
         Long localSyncTime = ptpClockMapper.toLocalMonotonicNanos(clockIdentity,
-                ptpSeconds, ptpFraction);
+                senderPtpNanos / 1000000000L,
+                ((senderPtpNanos % 1000000000L) << 32) / 1000000000L);
         if (localSyncTime != null) {
             // The first RTP timestamp is the no-latency reference. Audio RTP
             // timestamps may be shifted into the future by the sender's

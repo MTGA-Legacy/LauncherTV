@@ -11,7 +11,7 @@
 5. **瞬时配对的音频密钥长度要截断到 32 字节。** transient Pair-Setup 的 SRP `K` 是 64 字节，控制通道 HKDF 可以使用完整 `K`，但 ChaCha20-Poly1305 音频 key 需要使用 `K` 的前 32 字节；持久 pair-verify 的 X25519 secret 已是 32 字节。
 6. **公开接收端的 `SETRATEANCHORTIME` 处理不能证明 PTP 已实现。** openairplay/airplay2-receiver 只按 `rate` 和 `rtpTime` 通知音频线程播放或暂停；它没有消费 `networkTimeSecs`、`networkTimeFrac`，`SETPEERS`/`SETPEERSX` 也只解析记录。该仓库 README 明确标注准确 PTP/NTP 音频同步尚未实现。
 7. **本地单设备播放可以用 `rtpTime` 建立单调时钟锚点。** openairplay 音频线程在收到 `play-<rtpTime>` 时记录本机 monotonic 时间，随后按 RTP 时间差和采样率计算目标播放时刻，并扣除音频输出延迟。这个方法可用于平滑本机缓冲播放；它不建立发送端与接收端的 PTP 时钟映射，也不提供多房间同步。
-8. **PT=84 和 PT=87 是不同的时间通知格式。** openairplay 的控制解析区分 NTP PT=84（wire byte `0xD4`）与 PTP PT=87（`0xD7`）；PT=84 包长为 20 字节，PT=87 包长为 28 字节。两种格式不能混用，也不应把 PT=84 的 NTP 时间字段当成 AirPlay 2 PTP 时间。
+8. **PT=84 和 PT=87 是不同的时间通知格式。** openairplay 的控制解析区分 NTP PT=84（wire byte `0xD4`）与 PTP PT=87（`0xD7`）；PT=84 包长为 20 字节，PT=87 包长为 28 字节。PTP 包偏移 8–15 是发送端单调纳秒时钟，不能按 PT=84 的 NTP 32.32 字段解析。
 
 ## 关键字段与流程
 
@@ -89,7 +89,7 @@ openairplay 的参考链路把 `rate=1` 和 `rtpTime` 转成 `play-<rtpTime>` �
 playDelay = (frameRtpTime - anchorRtpTime) / sampleRate - elapsedMonotonic
 ```
 
-其实现会在帧早到时等待、严重迟到时丢弃，并扣除输出设备延迟。MTGA 可以用 Java/API 19 自己实现本地节奏控制。当前实现优先使用最近 `0xD7` announce 的 Clock Identity 和 PTP 时间估算 `networkTimeSecs`、`networkTimeFrac` 到本机 monotonic 的锚点；没有匹配或样本过期时，回退到收到 `rate=1` 的本机时刻。该估算仍受单向网络延迟影响，不能标记为完整 PTP 或多房间同步。
+其实现会在帧早到时等待、严重迟到时丢弃，并扣除输出设备延迟。MTGA 可以用 Java/API 19 自己实现本地节奏控制。当前实现优先使用最近 `0xD7` announce 的 Clock Identity 和 PTP 时间估算 `networkTimeSecs`、无符号 64 位 `networkTimeFrac` 到本机 monotonic 的锚点；没有匹配或样本过期时，回退到收到 `rate=1` 的本机时刻。该估算仍受单向网络延迟影响，不能标记为完整 PTP 或多房间同步。
 
 ## 当前 Android 实现状态
 
@@ -99,7 +99,7 @@ playDelay = (frameRtpTime - anchorRtpTime) / sampleRate - elapsedMonotonic
 - HAP 配对、加密 event socket、`SETPEERS`/`SETPEERSX`、`SETRATEANCHORTIME` 和 `rate=0/1` 控制已接入；event 通道按 RTSP 会话释放。
 - PTP 会话的 `RECORD` 响应返回 `Audio-Latency: 0`；AirPlay 1 旧链路继续返回原有的 `11025`。
 - 加密 event 通道现可处理 `updateInfo` 与 `updateTimingPeerInfo`；后者会使本地 PTP 估算等待新 timeline 的下一条 RTCP announce。空闲连接由 TCP keepalive 保持，sender 主动命令仍逐条返回 200。
-- 响应带接收端单调时钟时间头；音频控制口解析 `0xD7` 的 sender RTP、PTP 时间、play-at RTP 与 Clock Identity。Clock Identity 与 anchor timeline ID 匹配且样本不旧时，使用单向收包偏移估算播放锚点；否则退回命令到达锚点。
+- 响应带接收端单调时钟时间头；音频控制口解析 `0xD7` 的 sender RTP、发送端单调纳秒时钟、play-at RTP 与 Clock Identity。Clock Identity 与 anchor timeline ID 匹配且样本不旧时，使用单向收包偏移估算播放锚点；否则退回命令到达锚点。
 - 单向偏移含网络延迟误差。项目没有实现双向 gPTP Sync/Follow_Up、Delay_Req/Resp，也未返回 `ClockPorts`；不能据此宣称精确 PTP 或多房间同步。
 - AirPlay 1 NTP `0xD4` 时间通知也已解析；若独立 timing exchange 在 10 秒内得到新鲜 NTP 偏移，则更新实时音频的 RTP 锚点，过期时回退到控制消息到达锚点。
 - Buffered type 103 的 TCP 帧按大端 16 位长度读取（长度包含前缀自身）；`flushUntilSeq` 使用 RTP 头中屏蔽 marker 位后的 23 位 wire sequence，只有 `flushUntilTS` 时按 RTP 时间戳回退清理。

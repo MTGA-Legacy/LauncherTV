@@ -6,7 +6,7 @@
 
 1. **响应头为接收端时钟提供映射入口。** tvpipe 记录 `X-Apple-RequestReceivedTimestamp` 和 `X-Apple-ProcessingTime` 都是接收端时钟的十进制毫秒；发送端将它们用于映射接收端时钟与自己的 PTP timeline。初始 `/info` 响应和后续响应都可提供校准值；此方法本身不需要绑定 UDP 319/320。[tvpipe 时间映射说明](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/docs/airplay-mirroring.md#L926-L965)、[实现](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/crates/tvpipe/src/airplay/timing.rs#L1-L10)
 2. **头应覆盖 PTP 会话中的后续响应。** tvpipe 将同一组头加在每个响应上，并在读取 `/feedback` 响应时重新校准锚点，若新值落后于本地投影则保持时钟单调。[抓包记录与规则](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/docs/airplay-mirroring.md#L391-L394)、[重锚逻辑](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/crates/tvpipe/src/airplay/timing.rs#L49-L55)
-3. **AirPlay 2 RTCP PTP announce 是 28 字节 `0xD7` 包。** openairplay 解析出 `senderRtpTimestamp` 位于偏移 4，远端 monotonic/PTP 时间位于偏移 8，`playAtRtpTimestamp` 位于偏移 16，Clock Identity 位于偏移 20。PTP announce 不等同于 AirPlay 1 的 NTP `0xD4` 包。[openairplay RTCP 解析](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/control.py#L44-L85)
+3. **AirPlay 2 RTCP PTP announce 是 28 字节 `0xD7` 包。** openairplay 解析出 `senderRtpTimestamp` 位于偏移 4，发送端单调纳秒时钟（大端 64 位）位于偏移 8，`playAtRtpTimestamp` 位于偏移 16，Clock Identity 位于偏移 20。PTP announce 不等同于 AirPlay 1 的 NTP `0xD4` 包。[openairplay RTCP 解析](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/control.py#L44-L85)
 4. **`SETRATEANCHORTIME` 给出播放速率、RTP 时间和网络时间锚点。** openairplay 的媒体层把 `networkTimeSecs` 与 64 位 `networkTimeFrac` 组合成远端 monotonic 纳秒，并记录 `networkTimeTimelineID` 与 `rtpTime`；它的注释说明要把远端 monotonic 时间关联到本地 PTP 时间，不能直接把该值当作本机 `System.nanoTime()`。[openairplay 锚点字段处理](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/session_properties.py#L81-L109)
 5. **字段单位来自公开实现注释，不是官方 AirPlay 规格。** openairplay 将 `networkTimeFrac` 的单位写为 `1/2^64` 秒；tvpipe 的 PTP 时间头则使用毫秒并把毫秒转换为 32.32 秒。这两种表示不能直接互换，必须先还原秒数，再按目标时钟映射。[openairplay 字段](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/session_properties.py#L95-L103)、[tvpipe 固定点转换](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/crates/tvpipe/src/airplay/timing.rs#L18-L55)
 
@@ -19,9 +19,9 @@
 | 后续响应头 | 每个 HTTP/RTSP 响应统一添加 | 发送端可从初始 `/info` 和后续 `/feedback` 响应读取时钟校准值 |
 | `timingPeerInfo.ClockID` | 已返回 | 生成稳定本地 ID |
 | `timingPeerInfo.ClockPorts` | 当前未返回 | 字段是 `{peer ID: PTP port number}`；公开实现将它解释为本设备面向该 peer 使用的 PTP 逻辑端口号，示例值有 `32787`。它不是 UDP 319/320。当前接收端没有可通告的 gPTP PortIdentity，因此继续省略，不伪造端口值 |
-| AirPlay `0xD7` | `AudioStreamReceiver` 校验版本及 28 字节包长，解析 RTP、32.32 PTP 时间与 Clock Identity，并用收包单调时间估算偏移 | 仅接受当前音频控制端地址；字段偏移来自公开 sender 实现；单向收包延迟使偏移估算不精确 |
+| AirPlay `0xD7` | `AudioStreamReceiver` 校验版本及 28 字节包长，解析 RTP、发送端单调纳秒时钟与 Clock Identity，并用收包单调时间估算偏移 | 仅接受当前音频控制端地址；字段偏移来自公开 sender 实现；单向收包延迟使偏移估算不精确 |
 | AirPlay `0xD4` | 校验 20 字节 NTP sync；解析无延迟 RTP、NTP 时间和带输出延迟的 RTP；若 timing exchange 有新鲜发送端偏移，则用 NTP 时间细化无延迟参考锚点 | AirPlay 1 NTP 和 AirPlay 2 PTP 字段不能混用；NTP 偏移仍受交换延迟和有效期影响 |
-| `SETRATEANCHORTIME` | timeline ID 与新鲜 `0xD7` Clock Identity 匹配时，将 network time（32.32 秒格式）映射成本机 monotonic 锚点；否则用 RTSP 到达时间回退 | 使用 networkTimeSecs/networkTimeFrac 排程有依据，但偏移依赖单向包到达估算，不是完整 PTP 校时 |
+| `SETRATEANCHORTIME` | timeline ID 与新鲜 `0xD7` Clock Identity 匹配时，将 `networkTimeSecs` 与 64 位 `networkTimeFrac`（1/2^64 秒）映射成本机 monotonic 锚点；否则用 RTSP 到达时间回退 | 使用 networkTimeSecs/networkTimeFrac 排程有依据，但偏移依赖单向包到达估算，不是完整 PTP 校时 |
 
 当前代码位置：`AirPlayServer.Connection.run()` 记录请求读取完成后的单调毫秒并给响应加实际处理耗时；`timingPeerInfo()` 返回 ClockID 但没有 ClockPorts；`AudioStreamReceiver.receive()` 解析 `0xD7` PTP、`0xD4` NTP 和 `0x56` 重传响应，`PtpClockMapper` 及 `TimingClient` 将匹配的时间估算到本机单调时钟。
 
@@ -29,7 +29,7 @@
 
 1. 所有 HTTP/RTSP 响应都返回接收端单调毫秒时间和实际处理耗时，包括 PTP 协商前的 `/info`。
 2. `ClockPorts` 继续省略。参考资料已说明它是 PTP 逻辑端口映射，但当前接收端没有运行对应的 gPTP 时序端口，不能虚构一个值。
-3. `0xD7` announce 现已按 AirPlay 固定 28 字节布局和字段位置解析；匹配的 clock identity 可建立近似的一向时间偏移，供 `SETRATEANCHORTIME` 使用，偏移过期或 ID 不匹配时回退到本机到达时间。
+3. `0xD7` announce 现已按 AirPlay 固定 28 字节布局和字段位置解析；偏移 8–15 按发送端单调纳秒时钟读取，匹配的 clock identity 可建立近似的一向时间偏移，供 `SETRATEANCHORTIME` 使用，偏移过期或 ID 不匹配时回退到本机到达时间。
 4. `0xD4` sync 现已按 AirPlay 的固定 20 字节布局解析；AirPlay 1 timing exchange 提供新鲜偏移时，播放线程使用无延迟 RTP 字段更新锚点，不清空队列，音频包自身的输出延迟自然保留。
 
 ## 后续实施路径
