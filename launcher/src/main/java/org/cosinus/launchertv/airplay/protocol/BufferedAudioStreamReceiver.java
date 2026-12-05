@@ -86,7 +86,9 @@ final class BufferedAudioStreamReceiver {
 
     /** Discards buffered RTP frames through the sequence requested by FLUSHBUFFERED. */
     void flush() {
-        flush(-1);
+        discardThroughSequence = -1;
+        discardThroughTimestamp = -1;
+        ReceiverLog.d(TAG, "Buffered audio flush without sequence boundary");
     }
 
     void flush(int sequence) {
