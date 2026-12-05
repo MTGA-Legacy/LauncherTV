@@ -558,7 +558,11 @@ public final class AirPlayServer {
                 claimStreaming(this);
                 stopStreams();
                 byte[] fairPlayKey = fairPlay.decryptAesKey((byte[]) body.get("ekey"));
-                sessionKey = MediaKeys.sessionKey(fairPlayKey, pairing.getSharedSecret());
+                byte[] pairingSecret = pairing.getSharedSecret();
+                if (pairingSecret == null) {
+                    pairingSecret = hapPairing.sharedSecret();
+                }
+                sessionKey = MediaKeys.sessionKey(fairPlayKey, pairingSecret);
                 audioInitializationVector = (byte[]) body.get("eiv");
 
                 String clientName = stringValue(body.get("name"), "AirPlay client");

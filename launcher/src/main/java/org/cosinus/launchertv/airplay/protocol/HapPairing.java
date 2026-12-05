@@ -102,6 +102,10 @@ final class HapPairing {
         return result;
     }
 
+    synchronized byte[] sharedSecret() {
+        return verifySharedSecret == null ? null : verifySharedSecret.clone();
+    }
+
     private byte[] pairSetupM2() {
         salt = new byte[16];
         RANDOM.nextBytes(salt);
