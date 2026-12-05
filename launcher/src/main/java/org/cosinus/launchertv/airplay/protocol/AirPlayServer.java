@@ -12,6 +12,7 @@ import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -307,6 +308,7 @@ public final class AirPlayServer {
         long mirrorStreamId;
         long audioStreamId;
         long audioBufferSize;
+        float audioVolumeDb;
         boolean announcedClient;
         boolean recorded;
         boolean ptpSession;
@@ -482,8 +484,9 @@ public final class AirPlayServer {
                 response.header("Audio-Jack-Status", "connected; type=analog");
             } else if (method.equals("GET_PARAMETER")) {
                 String text = new String(request.body, ASCII);
-                if (text.contains("volume")) {
-                    response.body("text/parameters", "volume: 0.000000\r\n".getBytes(ASCII));
+                if (text.toLowerCase(Locale.US).contains("volume")) {
+                    response.body("text/parameters",
+                            String.format(Locale.US, "volume: %.6f\r\n", audioVolumeDb).getBytes(ASCII));
                 }
             } else if (method.equals("SET_PARAMETER")) {
                 setParameter(request);
@@ -1190,9 +1193,11 @@ public final class AirPlayServer {
             }
             if (contentType.startsWith("text/parameters")) {
                 String text = new String(request.body, ASCII).trim();
-                if (text.startsWith("volume:")) {
+                String value = parameterValue(text, "volume");
+                if (value != null) {
                     try {
-                        listener.onVolume(Float.parseFloat(text.substring(7).trim()));
+                        audioVolumeDb = Math.max(-144.0f, Math.min(0.0f, Float.parseFloat(value)));
+                        listener.onVolume(audioVolumeDb);
                     } catch (NumberFormatException error) {
                         ReceiverLog.w(TAG, "Bad volume parameter: " + text);
                     }
