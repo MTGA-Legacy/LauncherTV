@@ -355,8 +355,14 @@ public class CastReceiverService extends Service {
 			socket.bind(new InetSocketAddress(SSDP_PORT));
 			socket.setSoTimeout(1000);
 			socket.joinGroup(group);
+			sendSsdpAnnouncements(socket, "ssdp:alive");
+			long nextAnnouncement = System.currentTimeMillis() + 900000L;
 			byte[] buffer = new byte[4096];
 			while (running) {
+				if (System.currentTimeMillis() >= nextAnnouncement) {
+					sendSsdpAnnouncements(socket, "ssdp:alive");
+					nextAnnouncement = System.currentTimeMillis() + 900000L;
+				}
 				try {
 					DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
 					socket.receive(packet);
@@ -375,9 +381,56 @@ public class CastReceiverService extends Service {
 			}
 		} finally {
 			if (socket != null) {
+				if (!running) {
+					try {
+						sendSsdpAnnouncements(socket, "ssdp:byebye");
+					} catch (IOException ignored) {
+						// The network may already be unavailable while the service stops.
+					}
+				}
 				socket.close();
 			}
 		}
+	}
+
+	private void sendSsdpAnnouncements(MulticastSocket socket, String notification) throws IOException {
+		String address = localAddress();
+		String location = "http://" + address + ":" + HTTP_PORT + "/device.xml";
+		sendSsdpAnnouncement(socket, notification, "upnp:rootdevice",
+				DEVICE_UUID + "::upnp:rootdevice", location, false);
+		sendSsdpAnnouncement(socket, notification, DEVICE_UUID, DEVICE_UUID, location, false);
+		sendSsdpAnnouncement(socket, notification,
+				"urn:schemas-upnp-org:device:MediaRenderer:1",
+				DEVICE_UUID + "::urn:schemas-upnp-org:device:MediaRenderer:1", location, false);
+		sendSsdpAnnouncement(socket, notification,
+				"urn:schemas-upnp-org:service:AVTransport:1",
+				DEVICE_UUID + "::urn:schemas-upnp-org:service:AVTransport:1", location, false);
+		sendSsdpAnnouncement(socket, notification,
+				"urn:schemas-upnp-org:service:RenderingControl:1",
+				DEVICE_UUID + "::urn:schemas-upnp-org:service:RenderingControl:1", location, false);
+		sendSsdpAnnouncement(socket, notification,
+				"urn:schemas-upnp-org:service:ConnectionManager:1",
+				DEVICE_UUID + "::urn:schemas-upnp-org:service:ConnectionManager:1", location, false);
+		sendSsdpAnnouncement(socket, notification, DIAL_SERVICE,
+				DEVICE_UUID + "::" + DIAL_SERVICE,
+				"http://" + address + ":" + HTTP_PORT + "/dial/device.xml", true);
+	}
+
+	private void sendSsdpAnnouncement(MulticastSocket socket, String notification, String target,
+			String usn, String location, boolean dial) throws IOException {
+		String address = localAddress();
+		String message = "NOTIFY * HTTP/1.1\r\n"
+				+ "HOST: " + SSDP_GROUP + ":" + SSDP_PORT + "\r\n"
+				+ "CACHE-CONTROL: max-age=1800\r\n"
+				+ "LOCATION: " + location + "\r\n"
+				+ "NT: " + target + "\r\n"
+				+ "NTS: " + notification + "\r\n"
+				+ "SERVER: MTGA-LauncherTV/1.0 UPnP/1.0\r\n"
+				+ (dial ? "APPLICATION-URL: http://" + address + ":" + HTTP_PORT + "/apps/\r\n" : "")
+				+ "USN: " + usn + "\r\n\r\n";
+		byte[] bytes = message.getBytes(Charset.forName("US-ASCII"));
+		socket.send(new DatagramPacket(bytes, bytes.length,
+				InetAddress.getByName(SSDP_GROUP), SSDP_PORT));
 	}
 
 	private void sendSearchResponse(MulticastSocket socket, DatagramPacket request, String text)
