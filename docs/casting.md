@@ -47,6 +47,7 @@ ChaCha20-Poly1305 音频包；`type=103` buffered 音频通过 TCP 长度帧接�
 音频继续使用 FairPlay 派生的 AES-CBC 路径。
 会话 SETUP 会返回独立的 event TCP 端口，服务接受 RECORD 和后续事件连接。真实 Apple
 设备联调仍是发布前验证项；事件连接使用配对后的 `Events-Salt` HomeKit 帧密钥，并对
-收到的 RTSP 事件请求返回 200 响应。
+收到的 RTSP 事件请求返回 200 响应。`/command` 中的播放、暂停和绝对位置命令会转发到
+当前 URL 播放器。
 
 该服务不实现 Miracast，也不修改系统投屏应用。卸载 MTGA LauncherTV 会同时移除其投屏服务。

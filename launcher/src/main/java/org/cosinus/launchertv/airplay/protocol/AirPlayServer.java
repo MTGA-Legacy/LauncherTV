@@ -181,6 +181,9 @@ public final class AirPlayServer {
                     break;
                 }
                 ReceiverLog.i(TAG, "AirPlay event " + request.method + " " + request.path);
+                if (owner != null) {
+                    owner.handleEvent(request);
+                }
                 ControlMessage.Response response = new ControlMessage.Response();
                 response.header("Server", "AirTunes/" + ReceiverConfiguration.SOURCE_VERSION);
                 String cseq = request.header("CSeq");
@@ -567,6 +570,35 @@ public final class AirPlayServer {
                 listener.onVideoUrlScrub(Double.parseDouble(value));
             } catch (Exception ignored) {
                 ReceiverLog.w(TAG, "Bad AirPlay scrub parameter: " + text);
+            }
+        }
+
+        private void handleEvent(ControlMessage request) {
+            if (!request.method.equals("POST") || !request.path.equals("/command")
+                    || request.body.length == 0) {
+                return;
+            }
+            try {
+                Map<String, Object> command = BinaryPropertyList.parseDictionary(request.body);
+                if (!"sendMediaRemoteCommand".equals(command.get("type"))) {
+                    return;
+                }
+                String value = stringValue(command.get("value"), "");
+                if ("play".equals(value)) {
+                    listener.onVideoUrlRate(1.0f);
+                } else if ("paus".equals(value)) {
+                    listener.onVideoUrlRate(0.0f);
+                } else if ("spos".equals(value)) {
+                    Object params = command.get("params");
+                    if (params instanceof Map) {
+                        Object position = ((Map<?, ?>) params).get("kMRMediaRemoteOptionPlaybackPosition");
+                        if (position instanceof Number) {
+                            listener.onVideoUrlScrub(((Number) position).doubleValue());
+                        }
+                    }
+                }
+            } catch (RuntimeException error) {
+                ReceiverLog.w(TAG, "Invalid AirPlay event command", error);
             }
         }
 
