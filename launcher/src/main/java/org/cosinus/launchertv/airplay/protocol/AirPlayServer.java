@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * The AirPlay control server. One TCP port serves both RTSP (pairing, FairPlay, stream SETUP) and
@@ -294,6 +295,8 @@ public final class AirPlayServer {
     private final class Connection {
         final Socket socket;
         final String remoteAddress;
+        /** Stable RTSP media-session token for this control connection. */
+        final String sessionIdentifier = UUID.randomUUID().toString().replace("-", "");
         final LegacyPairing pairing;
         private Socket eventSocket;
         final org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay fairPlay =
@@ -367,6 +370,13 @@ public final class AirPlayServer {
                         String sequence = request.header("CSeq");
                         if (sequence != null) {
                             response.headers.put("CSeq", sequence);
+                        }
+                        // Controllers correlate RECORD/FLUSH/TEARDOWN with the
+                        // token returned during SETUP. Pairing requests are not
+                        // part of the media session.
+                        if (recorded || request.method.equals("SETUP")
+                                || request.method.equals("RECORD")) {
+                            response.headers.put("Session", sessionIdentifier);
                         }
                     }
                     // AirPlay uses these receiver-clock timestamps to establish its
@@ -1460,6 +1470,13 @@ public final class AirPlayServer {
                 }
                 if (mirrorReceiver == null) {
                     mirrorStreamId = 0;
+                }
+                // The event channel belongs to the media session. Release it
+                // after the last stream so stale encrypted commands cannot leak
+                // into a later SETUP on the same RTSP connection.
+                if (audioReceiver == null && bufferedAudioReceiver == null && mirrorReceiver == null) {
+                    closeEventSocket();
+                    recorded = false;
                 }
             }
         }
