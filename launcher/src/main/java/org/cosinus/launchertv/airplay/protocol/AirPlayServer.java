@@ -1258,7 +1258,8 @@ public final class AirPlayServer {
                             if (bufferedAudioReceiver != null) bufferedAudioReceiver.stop();
                             stopMediaDataControl();
                             if (type == 103) {
-                                bufferedAudioReceiver = new BufferedAudioStreamReceiver(decryptor, listener);
+                                bufferedAudioReceiver = new BufferedAudioStreamReceiver(decryptor, listener,
+                                        socket.getInetAddress());
                                 bufferedAudioReceiver.start();
                                 replyStream.put("dataPort", (long) bufferedAudioReceiver.dataPort());
                                 replyStream.put("controlPort", (long) bufferedAudioReceiver.controlPort());

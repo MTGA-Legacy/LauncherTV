@@ -5,6 +5,7 @@ import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -20,6 +21,7 @@ final class BufferedAudioStreamReceiver {
 
     private final MediaKeys.AudioDecryptor decryptor;
     private final ReceiverListener listener;
+    private final InetAddress expectedPeer;
     private final ServerSocket dataServer;
     private final DatagramSocket controlSocket;
     private Thread thread;
@@ -37,9 +39,11 @@ final class BufferedAudioStreamReceiver {
     private long lastRtpTimestamp = -1;
     private long packetsReceived;
 
-    BufferedAudioStreamReceiver(MediaKeys.AudioDecryptor decryptor, ReceiverListener listener) throws IOException {
+    BufferedAudioStreamReceiver(MediaKeys.AudioDecryptor decryptor, ReceiverListener listener,
+            InetAddress expectedPeer) throws IOException {
         this.decryptor = decryptor;
         this.listener = listener;
+        this.expectedPeer = expectedPeer;
         dataServer = new ServerSocket();
         dataServer.setReuseAddress(true);
         dataServer.bind(new InetSocketAddress(0));
@@ -183,6 +187,12 @@ final class BufferedAudioStreamReceiver {
                 // route change, or Wi-Fi handover. Keep the listening socket alive so
                 // the same SETUP can recover without restarting the receiver service.
                 final Socket socket = dataServer.accept();
+                if (expectedPeer != null && !expectedPeer.equals(socket.getInetAddress())) {
+                    ReceiverLog.w(TAG, "Rejecting buffered audio connection from "
+                            + socket.getInetAddress().getHostAddress());
+                    socket.close();
+                    continue;
+                }
                 Socket previous = dataSocket;
                 dataSocket = socket;
                 if (previous != null && previous != socket) {
@@ -244,10 +254,6 @@ final class BufferedAudioStreamReceiver {
     }
 
     private void deliver(byte[] packet) {
-        if (packet.length >= 8) {
-            lastRtpTimestamp = ((packet[4] & 0xffL) << 24) | ((packet[5] & 0xffL) << 16)
-                    | ((packet[6] & 0xffL) << 8) | (packet[7] & 0xffL);
-        }
         if (discardThroughSequence >= 0 && packet.length >= 4) {
             // Type 103 uses a 24-bit wire sequence: the payload type occupies
             // the high 7 bits of the RTP second byte and the marker bit is not
@@ -295,6 +301,7 @@ final class BufferedAudioStreamReceiver {
             }
             long timestamp = ((packet[4] & 0xffL) << 24) | ((packet[5] & 0xffL) << 16)
                     | ((packet[6] & 0xffL) << 8) | (packet[7] & 0xffL);
+            lastRtpTimestamp = timestamp;
             packetsReceived++;
             listener.onAudioFrame(payload, timestamp);
         } catch (Exception error) {
