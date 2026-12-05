@@ -96,6 +96,7 @@ public class CastReceiverService extends Service {
 	private LelinkReceiver lelinkReceiver;
 	private WifiManager.MulticastLock multicastLock;
 	private String currentUri = "";
+	private String currentLelinkUrlId = "";
 	private HashMap<String, String> currentHeaders = new HashMap<String, String>();
 	private String currentUriMetaData = "";
 	private String nextUri = "";
@@ -211,12 +212,13 @@ public class CastReceiverService extends Service {
 	private void startLelinkReceiver() {
 		lelinkReceiver = new LelinkReceiver(localAddress(), new LelinkReceiver.Callback() {
 			@Override
-			public void onPlay(String url, long startSeconds, HashMap<String, String> headers) {
+			public void onPlay(String url, String urlId, long startSeconds, HashMap<String, String> headers) {
 				if (url == null || url.length() == 0) {
 					return;
 				}
 				synchronized (stateLock) {
 					currentUri = url;
+					currentLelinkUrlId = urlId == null || urlId.length() == 0 ? url : urlId;
 					currentHeaders = headers == null
 							? new HashMap<String, String>() : new HashMap<String, String>(headers);
 					positionMs = startSeconds * 1000L;
@@ -284,6 +286,27 @@ public class CastReceiverService extends Service {
 							+ "position: " + formatTime(position) + "\r\n"
 							+ "state: " + state.toLowerCase(Locale.US) + "\r\n"
 							+ "volume: " + currentVolume + "\r\n";
+				}
+
+				@Override
+				public String getReverseEvent() {
+					long position;
+					long duration;
+					String state;
+					String urlId;
+					synchronized (stateLock) {
+						position = getPositionMsLocked() / 1000L;
+						duration = durationMs / 1000L;
+						state = transportState.toLowerCase(Locale.US);
+						urlId = currentLelinkUrlId;
+					}
+					return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+							+ "<plist version=\"1.0\"><dict>"
+							+ "<key>state</key><string>" + state + "</string>"
+							+ "<key>urlID</key><string>" + escapeXml(urlId) + "</string>"
+							+ "<key>Duration</key><integer>" + duration + "</integer>"
+							+ "<key>Position</key><integer>" + position + "</integer>"
+							+ "</dict></plist>\n";
 				}
 
 			@Override

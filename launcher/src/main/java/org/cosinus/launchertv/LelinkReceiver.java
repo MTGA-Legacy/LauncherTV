@@ -53,7 +53,7 @@ public final class LelinkReceiver {
 	private static final byte[] MIRROR_AES_KEY = mirrorKey();
 
 	interface Callback {
-		void onPlay(String url, long startSeconds, HashMap<String, String> headers);
+		void onPlay(String url, String urlId, long startSeconds, HashMap<String, String> headers);
 		void onPause();
 		void onResume();
 		void onStop();
@@ -62,6 +62,8 @@ public final class LelinkReceiver {
 		int getVolume();
 		/** Current position/duration/state in Lelink text-parameter form. */
 		String getPlaybackInfo();
+		/** Current state and progress in Lelink reverse-channel plist form. */
+		String getReverseEvent();
 		void onMirrorConfig(byte[] sps, byte[] pps, int width, int height);
 		void onMirrorFrame(byte[] frame, boolean keyFrame, int width, int height);
 		void onMirrorStopped();
@@ -314,15 +316,19 @@ public final class LelinkReceiver {
 			String path = request.path;
 			if ("/server-info".equals(path)) {
 				writeResponse(socket, 200, "text/x-apple-plist+xml", serverInfo().getBytes(UTF8));
+			} else if ("/playback-info".equals(path)) {
+				writeResponse(socket, 200, "text/parameters", callback.getPlaybackInfo().getBytes(UTF8));
 			} else if ("/lelink-player-info".equals(path) || "/lelink-playinfo".equals(path)
-					|| "/lelink-info".equals(path) || "/playback-info".equals(path)) {
+					|| "/lelink-info".equals(path)) {
 				writeResponse(socket, 200, "application/plist+xml", playerInfo().getBytes(UTF8));
 			} else if ("/lelink-mirror-status".equals(path)) {
 				writeResponse(socket, 200, "application/json", "{\"state\":\"ready\"}".getBytes(UTF8));
 			} else if ("/play".equals(path)) {
 				Map<String, String> values = textParameters(request.body);
 				String url = value(values, "content-location");
-				callback.onPlay(url, parseSeconds(value(values, "start-position")), parameterHeaders(values));
+				String urlId = value(values, "content-urlid");
+				if (urlId == null) urlId = value(values, "urlid");
+				callback.onPlay(url, urlId, parseSeconds(value(values, "start-position")), parameterHeaders(values));
 				writeResponse(socket, 200, "text/parameters", new byte[0]);
 			} else if ("/send_videoInfo".equalsIgnoreCase(path)) {
 				handleVideoInfo(request.body);
@@ -385,13 +391,11 @@ public final class LelinkReceiver {
 		output.write(handshake.getBytes(ASCII));
 		output.flush();
 		while (running && !socket.isClosed()) {
-			String event = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
-					+ "<plist version=\"1.0\"><dict><key>state</key>"
-					+ "<string>ready</string></dict></plist>\n";
+			String event = callback.getReverseEvent();
 			output.write(event.getBytes(UTF8));
 			output.flush();
 			try {
-				Thread.sleep(5000);
+				Thread.sleep(2000);
 			} catch (InterruptedException interrupted) {
 				Thread.currentThread().interrupt();
 				break;
@@ -402,8 +406,9 @@ public final class LelinkReceiver {
 	private void handleVideoInfo(byte[] body) throws JSONException {
 		JSONObject json = new JSONObject(new String(body, UTF8));
 		String url = json.optString("playUrl", json.optString("url", ""));
+		String urlId = json.optString("urlID", json.optString("urlId", json.optString("contentUrlId", "")));
 		long start = json.optLong("mStartPosition", json.optLong("startPosition", 0));
-		callback.onPlay(url, start, jsonHeaders(json));
+		callback.onPlay(url, urlId, start, jsonHeaders(json));
 	}
 
 	/** Extracts HTTP headers carried by Lelink's JSON URL push. */
