@@ -44,7 +44,10 @@ public final class MediaKeys {
                 (byte) (value >>> 24), (byte) (value >>> 16), (byte) (value >>> 8), (byte) value}).toString();
     }
 
-    /** AES-128-CTR keystream for the mirroring TCP stream; state carries across packets. */
+    /**
+     * Video payload decryptor. HAP/AirPlay 2 uses ChaCha20-Poly1305 per video
+     * frame; the legacy profile keeps the continuous AES-128-CTR keystream.
+     */
     public static final class MirrorDecryptor {
         private final Cipher blockCipher;
         private final byte[] counter;
@@ -52,22 +55,73 @@ public final class MediaKeys {
         private int keystreamPosition = 16;
         private byte[] counterBlocks = new byte[0];
         private byte[] keystreamBlocks = new byte[0];
+        private final byte[] chachaKey;
+        private long chachaCounter;
 
         public MirrorDecryptor(byte[] sessionKey, long streamConnectionId) throws Exception {
+            this(sessionKey, streamConnectionId, false);
+        }
+
+        /** Creates the modern HAP video decryptor when {@code chacha} is true. */
+        public MirrorDecryptor(byte[] secret, long streamConnectionId, boolean chacha) throws Exception {
+            if (chacha) {
+                if (secret == null || secret.length == 0) {
+                    throw new IllegalArgumentException("AirPlay 2 video requires a HAP shared secret");
+                }
+                String salt = "DataStream-Salt" + unsignedDecimal(streamConnectionId);
+                chachaKey = HapCrypto.hkdf(secret, salt, "DataStream-Output-Encryption-Key", 32);
+                chachaCounter = 0;
+                blockCipher = null;
+                counter = null;
+                return;
+            }
+            if (secret == null || secret.length < 16) {
+                throw new IllegalArgumentException("Legacy video requires a 16-byte stream key");
+            }
+            chachaKey = null;
             String connection = unsignedDecimal(streamConnectionId);
             MessageDigest digest = MessageDigest.getInstance("SHA-512");
             digest.update(("AirPlayStreamKey" + connection).getBytes(UTF_8));
-            digest.update(sessionKey, 0, 16);
+            digest.update(secret, 0, 16);
             byte[] key = Arrays.copyOf(digest.digest(), 16);
             digest.update(("AirPlayStreamIV" + connection).getBytes(UTF_8));
-            digest.update(sessionKey, 0, 16);
+            digest.update(secret, 0, 16);
             counter = Arrays.copyOf(digest.digest(), 16);
 
             blockCipher = Cipher.getInstance("AES/ECB/NoPadding");
             blockCipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"));
         }
 
+        public boolean isChaCha() {
+            return chachaKey != null;
+        }
+
+        /** Decrypts one complete video packet, including its 128-byte AAD header. */
+        public int decrypt(byte[] header, byte[] payload) throws Exception {
+            if (!isChaCha()) {
+                decrypt(payload, 0, payload.length);
+                return payload.length;
+            }
+            if (payload.length < 16) {
+                throw new IllegalArgumentException("AirPlay 2 video frame is missing Poly1305 tag");
+            }
+            ChaCha20Poly1305 cipher = new ChaCha20Poly1305();
+            cipher.init(false, new AEADParameters(new KeyParameter(chachaKey), 128,
+                    videoNonce(chachaCounter++), header));
+            byte[] plain = new byte[cipher.getOutputSize(payload.length)];
+            int count = cipher.processBytes(payload, 0, payload.length, plain, 0);
+            count += cipher.doFinal(plain, count);
+            if (count != payload.length - 16) {
+                throw new IllegalStateException("Unexpected AirPlay 2 video plaintext length " + count);
+            }
+            System.arraycopy(plain, 0, payload, 0, count);
+            return count;
+        }
+
         public void decrypt(byte[] data, int offset, int length) throws Exception {
+            if (isChaCha()) {
+                throw new IllegalStateException("AirPlay 2 video decryption requires its packet header");
+            }
             int position = offset;
             int end = offset + length;
             while (position < end && keystreamPosition < 16) {
@@ -107,6 +161,14 @@ public final class MediaKeys {
                     break;
                 }
             }
+        }
+
+        private static byte[] videoNonce(long value) {
+            byte[] nonce = new byte[12];
+            for (int index = 0; index < 8; index++) {
+                nonce[4 + index] = (byte) (value >>> (index * 8));
+            }
+            return nonce;
         }
     }
 

@@ -1016,8 +1016,22 @@ public final class AirPlayServer {
                     if (type == 110) {
                         long connectionIdentifier = longValue(stream.get("streamConnectionID"));
                         mirrorStreamId = streamId(stream.get("streamID"));
-                        MediaKeys.MirrorDecryptor decryptor = new MediaKeys.MirrorDecryptor(
-                                sessionKey, connectionIdentifier);
+                        byte[] hapSecret = hapPairing.sharedSecret();
+                        MediaKeys.MirrorDecryptor decryptor;
+                        if (hapSecret != null) {
+                            // HAP sessions use the pair-verify secret and a fresh
+                            // ChaCha20-Poly1305 nonce for every video frame.
+                            decryptor = new MediaKeys.MirrorDecryptor(
+                                    hapSecret, connectionIdentifier, true);
+                        } else {
+                            // Legacy AirPlay keeps the existing continuous AES-CTR
+                            // stream keyed by the FairPlay session key.
+                            if (sessionKey == null) {
+                                throw new IllegalStateException("Video stream has no usable key");
+                            }
+                            decryptor = new MediaKeys.MirrorDecryptor(
+                                    sessionKey, connectionIdentifier);
+                        }
                         synchronized (this) {
                             if (mirrorReceiver != null) mirrorReceiver.stop();
                             mirrorReceiver = new MirrorStreamReceiver(decryptor, listener);

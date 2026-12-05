@@ -10,8 +10,8 @@ import java.net.SocketException;
 
 /**
  * Receives the screen mirroring stream: a TCP connection carrying 128-byte headers, each followed
- * by a payload. Type 0 payloads are AES-CTR encrypted H.264 access units with 4-byte length
- * prefixes; type 1 payloads carry the SPS and PPS in clear.
+ * by a payload. Type 0 payloads are either HAP ChaCha20-Poly1305 or legacy AES-CTR encrypted
+ * H.264 access units with 4-byte length prefixes; type 1 payloads carry the SPS and PPS in clear.
  */
 final class MirrorStreamReceiver {
 
@@ -113,8 +113,8 @@ final class MirrorStreamReceiver {
 
             switch (payloadType) {
                 case 0x00:
-                    decryptor.decrypt(payload, 0, payloadSize);
-                    handleVideo(payload, readLongLittleEndian(header, 8));
+                    int videoLength = decryptor.decrypt(header, payload);
+                    handleVideo(payload, videoLength, readLongLittleEndian(header, 8));
                     break;
                 case 0x01:
                     handleParameterSets(header, payload, payloadOption);
@@ -132,16 +132,16 @@ final class MirrorStreamReceiver {
         }
     }
 
-    private void handleVideo(byte[] payload, long timestamp) {
+    private void handleVideo(byte[] payload, int payloadLength, long timestamp) {
         // Replace each 4-byte big-endian NAL length with an Annex B start code.
         boolean keyFrame = false;
         int position = 0;
-        while (position + 4 <= payload.length) {
+        while (position + 4 <= payloadLength) {
             int nalLength = ((payload[position] & 0xFF) << 24) | ((payload[position + 1] & 0xFF) << 16)
                     | ((payload[position + 2] & 0xFF) << 8) | (payload[position + 3] & 0xFF);
-            if (nalLength <= 0 || nalLength > payload.length - position - 4) {
+            if (nalLength <= 0 || nalLength > payloadLength - position - 4) {
                 ReceiverLog.w(TAG, "Dropping frame with invalid NAL length " + nalLength
-                        + " at " + position + " of " + payload.length + " (decryption out of step?)");
+                        + " at " + position + " of " + payloadLength + " (decryption out of step?)");
                 return;
             }
             payload[position] = 0;
@@ -154,8 +154,19 @@ final class MirrorStreamReceiver {
             }
             position += 4 + nalLength;
         }
+        if (position != payloadLength) {
+            ReceiverLog.w(TAG, "Dropping frame with trailing " + (payloadLength - position)
+                    + " bytes after NAL units");
+            return;
+        }
         framesReceived++;
-        listener.onVideoFrame(payload, TimingClient.ntpToNanoseconds(timestamp), keyFrame);
+        if (payloadLength == payload.length) {
+            listener.onVideoFrame(payload, TimingClient.ntpToNanoseconds(timestamp), keyFrame);
+        } else {
+            byte[] frame = new byte[payloadLength];
+            System.arraycopy(payload, 0, frame, 0, payloadLength);
+            listener.onVideoFrame(frame, TimingClient.ntpToNanoseconds(timestamp), keyFrame);
+        }
     }
 
     private void handleParameterSets(byte[] header, byte[] payload, int payloadOption) {
