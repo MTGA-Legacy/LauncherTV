@@ -309,6 +309,7 @@ public final class AirPlayServer {
         long audioBufferSize;
         boolean announcedClient;
         boolean recorded;
+        boolean ptpSession;
         volatile boolean closed;
 
         Connection(Socket socket) {
@@ -327,6 +328,7 @@ public final class AirPlayServer {
                     if (request == null) {
                         break;
                     }
+                    long requestReceivedTimestamp = System.nanoTime() / 1000000L;
                     ControlMessage.Response response = new ControlMessage.Response();
                     try {
                         handle(request, response);
@@ -340,6 +342,11 @@ public final class AirPlayServer {
                         String sequence = request.header("CSeq");
                         if (sequence != null) {
                             response.headers.put("CSeq", sequence);
+                        }
+                        if (ptpSession) {
+                            response.headers.put("X-Apple-RequestReceivedTimestamp",
+                                    Long.toString(requestReceivedTimestamp));
+                            response.headers.put("X-Apple-ProcessingTime", "1");
                         }
                     }
                     response.write(out, request.protocol);
@@ -735,7 +742,7 @@ public final class AirPlayServer {
             Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
             Map<String, Object> reply = new LinkedHashMap<>();
             String timingProtocol = stringValue(body.get("timingProtocol"), "");
-            boolean ptpSession = "PTP".equalsIgnoreCase(timingProtocol);
+            ptpSession = "PTP".equalsIgnoreCase(timingProtocol);
             if (ptpSession) {
                 // AirPlay 2 PTP senders use the SETUP response as the first
                 // description of the receiver's clock.  The timestamps are
