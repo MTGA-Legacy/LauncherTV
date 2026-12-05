@@ -569,7 +569,7 @@ public final class AirPlayServer {
                 String clientName = stringValue(body.get("name"), "AirPlay client");
                 String clientModel = stringValue(body.get("model"), "");
                 ReceiverLog.i(TAG, "Session from " + clientName + " (" + clientModel + "), timing protocol "
-                        + body.get("timingProtocol") + ", pairing " + (pairing.getSharedSecret() != null));
+                        + body.get("timingProtocol") + ", pairing " + (pairingSecret != null));
 
                 int clientTimingPort = (int) longValue(body.get("timingPort"));
                 synchronized (this) {

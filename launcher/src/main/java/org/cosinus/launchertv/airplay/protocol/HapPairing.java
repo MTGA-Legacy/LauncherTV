@@ -110,7 +110,10 @@ final class HapPairing {
     }
 
     synchronized byte[] sharedSecret() {
-        return verifySharedSecret == null ? null : verifySharedSecret.clone();
+        if (verifySharedSecret != null) {
+            return verifySharedSecret.clone();
+        }
+        return transientPairing && srpKey != null ? srpKey.clone() : null;
     }
 
     private byte[] pairSetupM2() {
