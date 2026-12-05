@@ -48,8 +48,9 @@ ChaCha20-Poly1305 音频包；`type=103` buffered 音频通过 TCP 长度帧接�
 解密后丢弃冗余旧帧，仅把当前帧送入解码器。
 会话 SETUP 会返回独立的 event TCP 端口，服务接受 RECORD 和后续事件连接。真实 Apple
 设备联调仍是发布前验证项；事件连接使用配对后的 `Events-Salt` HomeKit 帧密钥，并对
-收到的 RTSP 事件请求返回 200 响应。`/command` 中的播放、暂停和绝对位置命令会转发到
-当前 URL 播放器。AirPlay 2 的 `POST /feedback` 会返回当前音频、镜像流的端口和
+收到的 RTSP 事件请求返回 200 响应。`/command` 中的播放/暂停命令会控制原生音频流，
+绝对位置命令转发到当前 URL 播放器，停止命令会结束当前镜像、音频和 URL 播放。
+AirPlay 2 的 `POST /feedback` 会返回当前音频、镜像流的端口和
 `streamID`，并处理 `FLUSHBUFFERED` 与 `SETMAGICCOOKIE`，让缓冲音频在切歌或跳转后
 及时清空本地播放队列。
 

@@ -689,22 +689,38 @@ public final class AirPlayServer {
                     return;
                 }
                 String value = stringValue(command.get("value"), "");
+                boolean nativeAudio = hasNativeAudioStream();
                 if ("play".equals(value)) {
-                    listener.onVideoUrlRate(1.0f);
+                    if (nativeAudio) {
+                        listener.onAudioRate(1.0f);
+                    } else {
+                        listener.onVideoUrlRate(1.0f);
+                    }
                 } else if ("paus".equals(value)) {
-                    listener.onVideoUrlRate(0.0f);
+                    if (nativeAudio) {
+                        listener.onAudioRate(0.0f);
+                    } else {
+                        listener.onVideoUrlRate(0.0f);
+                    }
                 } else if ("spos".equals(value)) {
                     Object params = command.get("params");
-                    if (params instanceof Map) {
+                    if (!nativeAudio && params instanceof Map) {
                         Object position = ((Map<?, ?>) params).get("kMRMediaRemoteOptionPlaybackPosition");
                         if (position instanceof Number) {
                             listener.onVideoUrlScrub(((Number) position).doubleValue());
                         }
                     }
+                } else if ("stop".equals(value)) {
+                    stopStreams();
+                    listener.onVideoUrlStopped();
                 }
             } catch (RuntimeException error) {
                 ReceiverLog.w(TAG, "Invalid AirPlay event command", error);
             }
+        }
+
+        private synchronized boolean hasNativeAudioStream() {
+            return audioReceiver != null || bufferedAudioReceiver != null;
         }
 
         private String parameterValue(String text, String name) {
