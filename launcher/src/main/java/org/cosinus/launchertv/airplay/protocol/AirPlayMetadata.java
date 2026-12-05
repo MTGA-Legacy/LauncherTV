@@ -38,8 +38,6 @@ public final class AirPlayMetadata {
                 album = text(data, offset, length);
             } else if ("astm".equals(tag)) {
                 duration = integer(data, offset, length) / 1000.0;
-            } else if ("astc".equals(tag)) {
-                elapsed = integer(data, offset, length) / 1000.0;
             } else if ("assr".equals(tag)) {
                 rate = (float) integer(data, offset, length) / 1000.0f;
                 if (rate == 0.0f) {
@@ -53,6 +51,54 @@ public final class AirPlayMetadata {
             offset += length;
         }
         return new NowPlayingInfo(title, artist, album, duration, elapsed, rate, artworkMime, artwork);
+    }
+
+    /** Parses AirPlay 1 text/parameters progress expressed as RTP timestamps. */
+    public static NowPlayingInfo parseTextParameters(String text, NowPlayingInfo previous) {
+        if (text == null) {
+            return previous;
+        }
+        String progress = null;
+        String rateValue = null;
+        for (String line : text.split("\\r?\\n")) {
+            int colon = line.indexOf(':');
+            if (colon <= 0) {
+                continue;
+            }
+            String name = line.substring(0, colon).trim();
+            String value = line.substring(colon + 1).trim();
+            if ("progress".equalsIgnoreCase(name)) {
+                progress = value;
+            } else if ("rate".equalsIgnoreCase(name)) {
+                rateValue = value;
+            }
+        }
+        if (progress == null) {
+            return previous;
+        }
+        String[] values = progress.split("/");
+        if (values.length < 3) {
+            return previous;
+        }
+        try {
+            long start = Long.parseLong(values[0].trim()) & 0xFFFFFFFFL;
+            long current = Long.parseLong(values[1].trim()) & 0xFFFFFFFFL;
+            long end = Long.parseLong(values[2].trim()) & 0xFFFFFFFFL;
+            double elapsed = ((current - start) & 0xFFFFFFFFL) / 44100.0;
+            double computedDuration = ((end - start) & 0xFFFFFFFFL) / 44100.0;
+            double duration = previous == null || previous.durationSeconds <= 0.0
+                    ? computedDuration : previous.durationSeconds;
+            float rate = previous == null ? 1.0f : previous.playbackRate;
+            if (rateValue != null) {
+                rate = Float.parseFloat(rateValue);
+            }
+            if (previous == null) {
+                return new NowPlayingInfo(null, null, null, duration, elapsed, rate, null, null);
+            }
+            return previous.withPlayback(duration, elapsed, rate);
+        } catch (NumberFormatException error) {
+            return previous;
+        }
     }
 
     /** Parses AirPlay 2 updateMRNowPlayingInfo / updateMRPlaybackState plist values. */

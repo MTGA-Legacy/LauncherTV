@@ -1501,6 +1501,11 @@ public final class AirPlayServer {
                         ReceiverLog.w(TAG, "Bad volume parameter: " + text);
                     }
                 }
+                NowPlayingInfo updated = AirPlayMetadata.parseTextParameters(text, nowPlayingInfo);
+                if (updated != nowPlayingInfo) {
+                    nowPlayingInfo = updated;
+                    listener.onNowPlaying(nowPlayingInfo);
+                }
             } else if (contentType.toLowerCase(Locale.US).contains("dmap-tagged")) {
                 nowPlayingInfo = AirPlayMetadata.parseDmap(request.body);
                 listener.onNowPlaying(nowPlayingInfo);
