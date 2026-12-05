@@ -933,17 +933,35 @@ public final class AirPlayServer {
         }
 
         private int bufferedFlushSequence(ControlMessage request) {
-            if (request.body.length == 0) {
-                return -1;
+            if (request.body.length > 0) {
+                try {
+                    Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
+                    Object value = body.get("flushUntilSeq");
+                    if (value instanceof Number) {
+                        return ((Number) value).intValue() & 0xFFFFFF;
+                    }
+                } catch (RuntimeException error) {
+                    ReceiverLog.d(TAG, "Ignoring malformed FLUSHBUFFERED body");
+                }
             }
-            try {
-                Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
-                Object value = body.get("flushUntilSeq");
-                return value instanceof Number ? ((Number) value).intValue() & 0xFFFFFF : -1;
-            } catch (RuntimeException error) {
-                ReceiverLog.d(TAG, "Ignoring malformed FLUSHBUFFERED body");
-                return -1;
+            String rtpInfo = request.header("rtp-info");
+            if (rtpInfo != null) {
+                String marker = rtpInfo.indexOf("seq=") >= 0 ? "seq=" : "rtptime=";
+                int start = rtpInfo.indexOf(marker);
+                if (start >= 0) {
+                    start += marker.length();
+                    int end = start;
+                    while (end < rtpInfo.length() && Character.isDigit(rtpInfo.charAt(end))) {
+                        end++;
+                    }
+                    try {
+                        return Integer.parseInt(rtpInfo.substring(start, end)) & 0xFFFFFF;
+                    } catch (NumberFormatException ignored) {
+                        // Fall through to an unbounded flush.
+                    }
+                }
             }
+            return -1;
         }
 
         private void setParameter(ControlMessage request) {

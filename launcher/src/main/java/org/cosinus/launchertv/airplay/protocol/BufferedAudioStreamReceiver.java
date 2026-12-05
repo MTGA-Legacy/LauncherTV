@@ -130,7 +130,8 @@ final class BufferedAudioStreamReceiver {
         if (discardThroughSequence >= 0 && packet.length >= 4) {
             int sequence = ((packet[1] & 0xff) << 16) | ((packet[2] & 0xff) << 8)
                     | (packet[3] & 0xff);
-            if (sequence <= discardThroughSequence) {
+            int distance = (sequence - discardThroughSequence) & 0xFFFFFF;
+            if (distance == 0 || distance > 0x800000) {
                 return;
             }
             discardThroughSequence = -1;
