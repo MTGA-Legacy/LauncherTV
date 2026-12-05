@@ -1,0 +1,661 @@
+/*
+ * Lelink v1 receiver for MTGA LauncherTV.
+ *
+ * The wire format is implemented from the MIT licensed macast-lelink-plugin
+ * protocol notes. Lelink v2 encryption and mirror audio are intentionally not
+ * advertised by this receiver.
+ */
+
+package org.cosinus.launchertv;
+
+import android.util.Log;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.Charset;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
+/** Lelink v1 discovery, URL control and H.264 mirror receiver. */
+public final class LelinkReceiver {
+	private static final String TAG = "MTGA-Lelink";
+	private static final Charset ASCII = Charset.forName("US-ASCII");
+	private static final Charset UTF8 = Charset.forName("UTF-8");
+	private static final byte[] PTBL_PREFIX = "magic-number:PTBL\r\nxor-key:0000\r\n".getBytes(ASCII);
+	private static final int DISCOVERY_PORT = 25353;
+	private static final int FRAME_HEADER_SIZE = 128;
+	private static final int MARKER_FRAME = 262;
+	private static final int MARKER_CONFIG = 4;
+	private static final int MARKER_AVCC = 6;
+
+	interface Callback {
+		void onPlay(String url, long startSeconds, HashMap<String, String> headers);
+		void onPause();
+		void onResume();
+		void onStop();
+		void onSeek(long seconds);
+		void onVolume(int volume);
+		void onMirrorConfig(byte[] sps, byte[] pps, int width, int height);
+		void onMirrorFrame(byte[] frame, boolean keyFrame, int width, int height);
+		void onMirrorStopped();
+	}
+
+	private final Callback callback;
+	private final String advertisedAddress;
+	private final String deviceId = UUID.randomUUID().toString();
+	private final String deviceMac = macAddress(deviceId);
+	private volatile boolean running;
+	private ServerSocket httpServer;
+	private ServerSocket raopServer;
+	private ServerSocket mirrorServer;
+	private DatagramSocket discoverySocket;
+	private Thread httpThread;
+	private Thread raopThread;
+	private Thread mirrorThread;
+	private Thread discoveryThread;
+	private int httpPort;
+	private int raopPort;
+	private int mirrorPort;
+
+	LelinkReceiver(String advertisedAddress, Callback callback) {
+		this.advertisedAddress = advertisedAddress;
+		this.callback = callback;
+	}
+
+	void start() {
+		if (running) {
+			return;
+		}
+		try {
+			httpServer = new ServerSocket(0);
+			raopServer = new ServerSocket(0);
+			mirrorServer = new ServerSocket(0);
+			httpPort = httpServer.getLocalPort();
+			raopPort = raopServer.getLocalPort();
+			mirrorPort = mirrorServer.getLocalPort();
+			running = true;
+			httpThread = startThread("LelinkHttp", new Runnable() {
+				@Override
+				public void run() {
+					acceptLoop(httpServer, false);
+				}
+			});
+			raopThread = startThread("LelinkRaop", new Runnable() {
+				@Override
+				public void run() {
+					acceptLoop(raopServer, true);
+				}
+			});
+			mirrorThread = startThread("LelinkMirror", new Runnable() {
+				@Override
+				public void run() {
+					acceptLoop(mirrorServer, false, true);
+				}
+			});
+			discoveryThread = startThread("LelinkDiscovery", new Runnable() {
+				@Override
+				public void run() {
+					runDiscovery();
+				}
+			});
+			Log.i(TAG, "Lelink v1 listening http=" + httpPort + " raop=" + raopPort
+					+ " mirror=" + mirrorPort);
+		} catch (IOException exception) {
+			Log.e(TAG, "Unable to start Lelink receiver", exception);
+				stop();
+		}
+	}
+
+	void stop() {
+		running = false;
+		close(httpServer);
+		close(raopServer);
+		close(mirrorServer);
+		close(discoverySocket);
+		httpServer = null;
+		raopServer = null;
+		mirrorServer = null;
+		discoverySocket = null;
+		callback.onMirrorStopped();
+	}
+
+	private Thread startThread(String name, Runnable runnable) {
+		Thread thread = new Thread(runnable, name);
+		thread.setDaemon(true);
+		thread.start();
+		return thread;
+	}
+
+	private void acceptLoop(ServerSocket server, boolean raop) {
+		acceptLoop(server, raop, false);
+	}
+
+	private void acceptLoop(ServerSocket server, boolean raop, boolean mirrorData) {
+		while (running && server != null) {
+			try {
+				Socket socket = server.accept();
+				Thread thread = new Thread(new Runnable() {
+					@Override
+					public void run() {
+						if (mirrorData) {
+							handleMirrorData(socket);
+						} else if (raop) {
+							handleRaop(socket);
+						} else {
+							handleHttp(socket);
+						}
+					}
+				}, "LelinkConnection");
+				thread.setDaemon(true);
+				thread.start();
+			} catch (IOException exception) {
+				if (running) {
+					Log.w(TAG, "Lelink accept failed", exception);
+				}
+			}
+		}
+	}
+
+	private void runDiscovery() {
+		try {
+			discoverySocket = new DatagramSocket(DISCOVERY_PORT);
+			discoverySocket.setBroadcast(true);
+			discoverySocket.setSoTimeout(1000);
+			long lastAnnounce = 0;
+			byte[] buffer = new byte[4096];
+			while (running) {
+				if (System.currentTimeMillis() - lastAnnounce > 30000) {
+					lastAnnounce = System.currentTimeMillis();
+					sendDiscovery(discoverySocket, InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT);
+				}
+				try {
+					DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+					discoverySocket.receive(packet);
+					String text = new String(packet.getData(), packet.getOffset(), packet.getLength(), UTF8);
+					int jsonStart = text.indexOf('{');
+					if (jsonStart < 0) {
+						continue;
+					}
+					JSONObject request = new JSONObject(text.substring(jsonStart));
+					if (!"search".equalsIgnoreCase(request.optString("type"))) {
+						continue;
+					}
+					sendDiscovery(discoverySocket, packet.getAddress(), packet.getPort());
+				} catch (SocketTimeoutException ignored) {
+					// Recheck running and periodic announcement.
+				} catch (JSONException exception) {
+					Log.d(TAG, "Ignoring malformed discovery packet");
+				}
+			}
+		} catch (IOException exception) {
+			if (running) {
+				Log.e(TAG, "Lelink discovery failed", exception);
+			}
+		}
+	}
+
+	private void sendDiscovery(DatagramSocket socket, InetAddress address, int port) {
+		try {
+			JSONObject response = new JSONObject();
+			String ip = advertisedAddress;
+			response.put("type", "receiver");
+			response.put("ip", ip);
+			response.put("deviceip", ip);
+			response.put("port", httpPort);
+			response.put("lelinkport", httpPort);
+			response.put("raop", raopPort);
+			response.put("mirror", mirrorPort);
+			response.put("name", "MTGA LauncherTV");
+			response.put("devicename", "MTGA LauncherTV");
+				response.put("devicemac", deviceMac);
+			response.put("deviceid", deviceId.replace("-", "").toUpperCase(Locale.US));
+			response.put("version", "1");
+			response.put("ver", "3.18.99");
+			response.put("vv", "0");
+			response.put("w", 1920);
+			response.put("h", 1080);
+			response.put("remote", 1);
+			response.put("feature", 0);
+			byte[] body = response.toString().getBytes(UTF8);
+			byte[] payload = new byte[PTBL_PREFIX.length + body.length];
+			System.arraycopy(PTBL_PREFIX, 0, payload, 0, PTBL_PREFIX.length);
+			System.arraycopy(body, 0, payload, PTBL_PREFIX.length, body.length);
+			socket.send(new DatagramPacket(payload, payload.length, address, port));
+		} catch (Exception exception) {
+			Log.w(TAG, "Lelink discovery response failed", exception);
+		}
+	}
+
+	private void handleHttp(Socket socket) {
+		try {
+			Request request = Request.read(socket);
+			if (request == null) {
+				return;
+			}
+			String path = request.path;
+			if ("/server-info".equals(path)) {
+				writeResponse(socket, 200, "text/x-apple-plist+xml", serverInfo());
+			} else if ("/play".equals(path)) {
+				Map<String, String> values = textParameters(request.body);
+				String url = value(values, "content-location");
+				callback.onPlay(url, parseSeconds(value(values, "start-position")), null);
+				writeResponse(socket, 200, "text/parameters", new byte[0]);
+			} else if ("/send_videoInfo".equalsIgnoreCase(path)) {
+				handleVideoInfo(request.body);
+				writeResponse(socket, 200, "text/parameters", new byte[0]);
+			} else if ("/stop".equals(path) || "/app_stop_url".equals(path)
+					|| "/close_cast".equals(path)) {
+				callback.onStop();
+				writeResponse(socket, 200, "text/parameters", new byte[0]);
+			} else if ("/rate".equals(path)) {
+				if ("0".equals(request.query.get("value"))) {
+					callback.onPause();
+				} else {
+					callback.onResume();
+				}
+				writeResponse(socket, 200, "text/parameters", new byte[0]);
+			} else if ("/scrub".equals(path)) {
+				if (request.query.containsKey("position")) {
+					callback.onSeek(parseSeconds(request.query.get("position")));
+				}
+				if (request.query.containsKey("volume")) {
+					callback.onVolume(parseVolume(request.query.get("volume")));
+				}
+				writeResponse(socket, 200, "text/parameters", "duration: 0\r\nposition: 0\r\n".getBytes(UTF8));
+			} else if ("/ping".equals(path) || "/info".equals(path)) {
+				writeResponse(socket, 200, "text/parameters", new byte[0]);
+			} else {
+				writeResponse(socket, 200, "text/parameters", new byte[0]);
+			}
+		} catch (Exception exception) {
+			Log.w(TAG, "Lelink HTTP request failed", exception);
+			try {
+				writeResponse(socket, 500, "text/plain", "error".getBytes(UTF8));
+			} catch (IOException ignored) {
+				// Socket is already closed.
+			}
+		} finally {
+			close(socket);
+		}
+	}
+
+	private void handleVideoInfo(byte[] body) throws JSONException {
+		JSONObject json = new JSONObject(new String(body, UTF8));
+		String url = json.optString("playUrl", json.optString("url", ""));
+		long start = json.optLong("mStartPosition", json.optLong("startPosition", 0));
+		callback.onPlay(url, start, null);
+	}
+
+	private void handleRaop(Socket socket) {
+		try {
+			BufferedInputStream input = new BufferedInputStream(socket.getInputStream());
+			while (running) {
+				Request request = Request.read(input);
+				if (request == null) {
+					break;
+				}
+				String body = "";
+				if ("GET".equals(request.method) && request.path.startsWith("/stream")) {
+					body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist><dict><key>streams</key><array><dict><key>dataPort</key><integer>"
+							+ mirrorPort + "</integer><key>controlPort</key><integer>" + mirrorPort
+							+ "</integer><key>type</key><integer>110</integer></dict></array></dict></plist>";
+				}
+				String extra = "CSeq: " + request.headers.get("cseq") + "\r\nSession: " + deviceId + "\r\n";
+				if ("SETUP".equals(request.method)) {
+					extra += "Transport: RTP/AVP/TCP;unicast;mode=record;server_port=" + mirrorPort + "\r\n";
+				}
+				writeResponse(socket, 200, "text/x-apple-plist+xml", body.getBytes(UTF8), extra);
+				if ("RECORD".equals(request.method)) {
+					callback.onMirrorConfig(new byte[0], new byte[0], 1920, 1080);
+				}
+				if ("TEARDOWN".equals(request.method)) {
+					callback.onMirrorStopped();
+					break;
+				}
+			}
+		} catch (IOException exception) {
+			Log.d(TAG, "Lelink RTSP closed");
+		} finally {
+			close(socket);
+		}
+	}
+
+	private void handleMirrorData(Socket socket) {
+		try {
+			BufferedInputStream input = new BufferedInputStream(socket.getInputStream());
+			Request request = Request.read(input);
+			if (request == null) {
+				return;
+			}
+			writeResponse(socket, 200, "text/x-apple-plist+xml",
+					"<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist><dict><key>width</key><integer>1920</integer><key>height</key><integer>1080</integer><key>refreshRate</key><real>60</real></dict></plist>".getBytes(UTF8));
+			byte[] header = new byte[FRAME_HEADER_SIZE];
+			while (running && readFully(input, header, 0, header.length)) {
+				int frameLength = littleInt(header, 0);
+				int marker = littleUnsignedShort(header, 6);
+				int width = Math.max(1, Math.round(littleFloat(header, 16)));
+				int height = Math.max(1, Math.round(littleFloat(header, 20)));
+				boolean keyFrame = header[127] != 0;
+				if (marker == MARKER_FRAME) {
+					if (frameLength == 0) {
+						continue;
+					}
+					int size = readPayloadSize(input, frameLength);
+					if (size <= 0 || size > 8 * 1024 * 1024) {
+						break;
+					}
+					byte[] payload = new byte[size];
+					if (!readFully(input, payload, 0, size)) {
+						break;
+					}
+					callback.onMirrorFrame(payload, keyFrame, width, height);
+				} else if (marker == MARKER_CONFIG || marker == MARKER_AVCC) {
+					int size = frameLength;
+					if (size <= 0 || size > 1024 * 1024) {
+						break;
+					}
+					byte[] config = new byte[size];
+					if (!readFully(input, config, 0, size)) {
+						break;
+					}
+					byte[][] sets = parseConfig(config, marker == MARKER_AVCC);
+					if (sets != null) {
+						callback.onMirrorConfig(sets[0], sets[1], width, height);
+					}
+				}
+			}
+		} catch (IOException exception) {
+			Log.d(TAG, "Lelink mirror data closed");
+		} finally {
+			callback.onMirrorStopped();
+			close(socket);
+		}
+	}
+
+	private static int readPayloadSize(InputStream input, int frameLength) throws IOException {
+		input.mark(4);
+		byte[] prefix = new byte[4];
+		if (!readFully(input, prefix, 0, 4)) {
+			return -1;
+		}
+		int prefixed = ByteBuffer.wrap(prefix).order(ByteOrder.BIG_ENDIAN).getInt();
+		if (frameLength > 4 && prefixed == frameLength - 4) {
+			return prefixed;
+		}
+		if (prefixed == frameLength) {
+			return prefixed;
+		}
+		input.reset();
+		return frameLength;
+	}
+
+	private static byte[][] parseConfig(byte[] data, boolean avcc) {
+		try {
+			if (avcc) {
+				int offset = 6;
+				int spsCount = data[5] & 0x1f;
+				if (spsCount == 0) {
+					return null;
+				}
+				int spsLength = unsignedShort(data, offset);
+				offset += 2;
+				byte[] sps = copy(data, offset, spsLength);
+				offset += spsLength + 1;
+				int ppsLength = unsignedShort(data, offset);
+				byte[] pps = copy(data, offset + 2, ppsLength);
+				return new byte[][] {sps, pps};
+			}
+			int offset = 4;
+			if (data.length < offset + 4 || data[offset] != (byte) 0xff
+					|| data[offset + 1] != (byte) 0xe1) {
+				return null;
+			}
+			offset += 2;
+			int spsLength = unsignedShort(data, offset);
+			offset += 2;
+			byte[] sps = copy(data, offset, spsLength);
+			offset += spsLength;
+			int count = data[offset++] & 0xff;
+			int ppsLength = unsignedShort(data, offset);
+			byte[] pps = copy(data, offset + 2, ppsLength);
+			return count > 0 ? new byte[][] {sps, pps} : null;
+		} catch (RuntimeException exception) {
+			return null;
+		}
+	}
+
+	private static byte[] copy(byte[] value, int offset, int length) {
+		byte[] result = new byte[length];
+		System.arraycopy(value, offset, result, 0, length);
+		return result;
+	}
+
+	private static int unsignedShort(byte[] value, int offset) {
+		return ((value[offset] & 0xff) << 8) | (value[offset + 1] & 0xff);
+	}
+
+	private static int littleInt(byte[] value, int offset) {
+		return (value[offset] & 0xff) | ((value[offset + 1] & 0xff) << 8)
+				| ((value[offset + 2] & 0xff) << 16) | ((value[offset + 3] & 0xff) << 24);
+	}
+
+	private static int littleUnsignedShort(byte[] value, int offset) {
+		return (value[offset] & 0xff) | ((value[offset + 1] & 0xff) << 8);
+	}
+
+	private static float littleFloat(byte[] value, int offset) {
+		return ByteBuffer.wrap(value, offset, 4).order(ByteOrder.LITTLE_ENDIAN).getFloat();
+	}
+
+	private static boolean readFully(InputStream input, byte[] buffer, int offset, int length)
+			throws IOException {
+		while (length > 0) {
+			int count = input.read(buffer, offset, length);
+			if (count < 0) {
+				return false;
+			}
+			offset += count;
+			length -= count;
+		}
+		return true;
+	}
+
+	private static String serverInfo() {
+		return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
+				+ "<key>features</key><string>0x0</string><key>protovers</key><string>1.0</string>"
+				+ "<key>srcvers</key><string>1.0</string><key>name</key><string>MTGA LauncherTV</string>"
+				+ "</dict></plist>";
+	}
+
+	private static String macAddress(String id) {
+		String hex = id.replace("-", "").toUpperCase(Locale.US);
+		StringBuilder result = new StringBuilder(17);
+		for (int index = 0; index < 12; index += 2) {
+			if (index > 0) {
+				result.append(':');
+			}
+			result.append(hex.substring(index, index + 2));
+		}
+		return result.toString();
+	}
+
+	private static Map<String, String> textParameters(byte[] body) {
+		Map<String, String> values = new HashMap<String, String>();
+		String text = new String(body, UTF8);
+		String[] lines = text.split("\\r?\\n");
+		for (String line : lines) {
+			int separator = line.indexOf(':');
+			if (separator > 0) {
+				values.put(line.substring(0, separator).trim().toLowerCase(Locale.US),
+						line.substring(separator + 1).trim());
+			}
+		}
+		return values;
+	}
+
+	private static String value(Map<String, String> values, String key) {
+		return values.get(key.toLowerCase(Locale.US));
+	}
+
+	private static long parseSeconds(String value) {
+		if (value == null || value.length() == 0) {
+			return 0;
+		}
+		try {
+			String[] parts = value.split(":");
+			long result = 0;
+			for (String part : parts) {
+				result = result * 60 + Long.parseLong(part.trim());
+			}
+			return result;
+		} catch (NumberFormatException exception) {
+			try {
+				return (long) Double.parseDouble(value);
+			} catch (NumberFormatException ignored) {
+				return 0;
+			}
+		}
+	}
+
+	private static int parseVolume(String value) {
+		try {
+			return Math.max(0, Math.min(100, Integer.parseInt(value)));
+		} catch (NumberFormatException exception) {
+			return 50;
+		}
+	}
+
+	private static void writeResponse(Socket socket, int code, String type, byte[] body)
+			throws IOException {
+		writeResponse(socket, code, type, body, "");
+	}
+
+	private static void writeResponse(Socket socket, int code, String type, byte[] body,
+			String extra) throws IOException {
+		BufferedOutputStream output = new BufferedOutputStream(socket.getOutputStream());
+		String reason = code == 200 ? "OK" : code == 500 ? "Internal Server Error" : "Bad Request";
+		String header = "HTTP/1.1 " + code + " " + reason + "\r\n"
+				+ extra + "Content-Type: " + type + "\r\nContent-Length: " + body.length
+				+ "\r\nConnection: keep-alive\r\n\r\n";
+		output.write(header.getBytes(ASCII));
+		output.write(body);
+		output.flush();
+	}
+
+	private static void close(ServerSocket socket) {
+		if (socket != null) {
+			try {
+				socket.close();
+			} catch (IOException ignored) {
+				// Closing a server is best effort.
+			}
+		}
+	}
+
+	private static void close(DatagramSocket socket) {
+		if (socket != null) {
+			socket.close();
+		}
+	}
+
+	private static void close(Socket socket) {
+		if (socket != null) {
+			try {
+				socket.close();
+			} catch (IOException ignored) {
+				// Closing a client is best effort.
+			}
+		}
+	}
+
+	private static final class Request {
+		private String method;
+		private String path;
+		private Map<String, String> headers = new HashMap<String, String>();
+		private Map<String, String> query = new HashMap<String, String>();
+		private byte[] body;
+
+		private static Request read(Socket socket) throws IOException {
+			return read(new BufferedInputStream(socket.getInputStream()));
+		}
+
+		private static Request read(InputStream input) throws IOException {
+			ByteArrayOutputStream head = new ByteArrayOutputStream();
+			int previous = -1;
+			int value;
+			while ((value = input.read()) >= 0) {
+				head.write(value);
+				if (previous == '\r' && value == '\n') {
+					byte[] bytes = head.toByteArray();
+					int length = bytes.length;
+					if (length >= 4 && bytes[length - 4] == '\r' && bytes[length - 3] == '\n'
+							&& bytes[length - 2] == '\r' && bytes[length - 1] == '\n') {
+						return parse(bytes, input);
+					}
+				}
+				previous = value;
+			}
+			return null;
+		}
+
+		private static Request parse(byte[] bytes, InputStream input) throws IOException {
+			String text = new String(bytes, ASCII);
+			String[] lines = text.split("\\r\\n");
+			if (lines.length == 0) {
+				return null;
+			}
+			String[] first = lines[0].split(" ");
+			if (first.length < 2) {
+				return null;
+			}
+			Request request = new Request();
+			request.method = first[0];
+			String target = first[1];
+			int question = target.indexOf('?');
+			request.path = question < 0 ? target : target.substring(0, question);
+			if (question >= 0) {
+				String[] parameters = target.substring(question + 1).split("&");
+				for (String parameter : parameters) {
+					int equals = parameter.indexOf('=');
+					if (equals > 0) {
+						request.query.put(parameter.substring(0, equals), parameter.substring(equals + 1));
+					}
+				}
+			}
+			for (int index = 1; index < lines.length; index++) {
+				int colon = lines[index].indexOf(':');
+				if (colon > 0) {
+					request.headers.put(lines[index].substring(0, colon).trim().toLowerCase(Locale.US),
+							lines[index].substring(colon + 1).trim());
+				}
+			}
+			int contentLength = 0;
+			try {
+				contentLength = Integer.parseInt(value(request.headers, "content-length"));
+			} catch (NumberFormatException ignored) {
+				// No request body.
+			}
+			request.body = new byte[Math.max(0, contentLength)];
+			if (contentLength > 0 && !readFully(input, request.body, 0, contentLength)) {
+				return null;
+			}
+			return request;
+		}
+	}
+}

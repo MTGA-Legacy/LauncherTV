@@ -62,6 +62,7 @@ public class CastReceiverService extends Service {
 	public static final String EXTRA_COMMAND = "command";
 	public static final String EXTRA_URL = "url";
 	public static final String EXTRA_SEEK_SECONDS = "seek_seconds";
+	public static final String EXTRA_START_POSITION_SECONDS = "start_position_seconds";
 	public static final String EXTRA_VOLUME = "volume";
 	public static final String EXTRA_STATE = "state";
 	public static final String EXTRA_POSITION_MS = "position_ms";
@@ -90,6 +91,7 @@ public class CastReceiverService extends Service {
 	private Thread serverThread;
 	private Thread ssdpThread;
 	private Thread eventThread;
+	private LelinkReceiver lelinkReceiver;
 	private WifiManager.MulticastLock multicastLock;
 	private String currentUri = "";
 	private String transportState = "STOPPED";
@@ -105,6 +107,7 @@ public class CastReceiverService extends Service {
 		super.onCreate();
 		startForegroundCompat();
 		startAirPlayReceiver();
+		startLelinkReceiver();
 		acquireMulticastLock();
 		startServers();
 		startEventNotifier();
@@ -130,6 +133,10 @@ public class CastReceiverService extends Service {
 		}
 		if (eventThread != null) {
 			eventThread.interrupt();
+		}
+		if (lelinkReceiver != null) {
+			lelinkReceiver.stop();
+			lelinkReceiver = null;
 		}
 		if (multicastLock != null && multicastLock.isHeld()) {
 			multicastLock.release();
@@ -193,6 +200,86 @@ public class CastReceiverService extends Service {
 		} catch (RuntimeException exception) {
 			logError("Unable to start AirPlay receiver", exception);
 		}
+	}
+
+	private void startLelinkReceiver() {
+		lelinkReceiver = new LelinkReceiver(localAddress(), new LelinkReceiver.Callback() {
+			@Override
+			public void onPlay(String url, long startSeconds, HashMap<String, String> headers) {
+				if (url == null || url.length() == 0) {
+					return;
+				}
+				synchronized (stateLock) {
+					currentUri = url;
+					positionMs = startSeconds * 1000L;
+					durationMs = 0;
+					transportState = "PLAYING";
+					positionAnchorMs = System.currentTimeMillis();
+				}
+				startPlaybackActivity(startSeconds);
+				notifyEventChange("AVTransport");
+			}
+
+			@Override
+			public void onPause() {
+				setTransportState("PAUSED");
+				broadcastCommand(COMMAND_PAUSE, 0);
+			}
+
+			@Override
+			public void onResume() {
+				setTransportState("PLAYING");
+				broadcastCommand(COMMAND_PLAY, 0);
+			}
+
+			@Override
+			public void onStop() {
+				setTransportState("STOPPED");
+				broadcastCommand(COMMAND_STOP, 0);
+			}
+
+			@Override
+			public void onSeek(long seconds) {
+				synchronized (stateLock) {
+					positionMs = seconds * 1000L;
+					positionAnchorMs = System.currentTimeMillis();
+				}
+				broadcastCommand(COMMAND_SEEK, seconds);
+				notifyEventChange("AVTransport");
+			}
+
+			@Override
+			public void onVolume(int requestedVolume) {
+				volume = Math.max(0, Math.min(100, requestedVolume));
+				broadcastVolumeCommand(volume);
+				notifyEventChange("RenderingControl");
+			}
+
+			@Override
+			public void onMirrorConfig(byte[] sps, byte[] pps, int width, int height) {
+				AirPlayReceiverService receiver = AirPlayReceiverService.instance();
+				if (receiver != null) {
+					receiver.acceptLelinkMirrorConfig(sps, pps, width, height);
+				}
+			}
+
+			@Override
+			public void onMirrorFrame(byte[] frame, boolean keyFrame, int width, int height) {
+				AirPlayReceiverService receiver = AirPlayReceiverService.instance();
+				if (receiver != null) {
+					receiver.acceptLelinkMirrorFrame(frame, keyFrame, width, height);
+				}
+			}
+
+			@Override
+			public void onMirrorStopped() {
+				AirPlayReceiverService receiver = AirPlayReceiverService.instance();
+				if (receiver != null) {
+					receiver.acceptLelinkMirrorStopped();
+				}
+			}
+		});
+		lelinkReceiver.start();
 	}
 
 	private void startServers() {
@@ -502,6 +589,10 @@ public class CastReceiverService extends Service {
 	}
 
 	private void startPlaybackActivity() {
+		startPlaybackActivity(0);
+	}
+
+	private void startPlaybackActivity(long startSeconds) {
 		String uri;
 		int currentVolume;
 		synchronized (stateLock) {
@@ -515,6 +606,7 @@ public class CastReceiverService extends Service {
 			Intent intent = new Intent(this, CastPlaybackActivity.class)
 					.putExtra(EXTRA_URL, uri)
 					.putExtra(EXTRA_VOLUME, currentVolume)
+					.putExtra(EXTRA_START_POSITION_SECONDS, startSeconds)
 					.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
 			startActivity(intent);
 		} catch (RuntimeException exception) {
@@ -916,8 +1008,12 @@ public class CastReceiverService extends Service {
 	}
 
 	private String localAddress() {
+		return localAddressForCast(this);
+	}
+
+	static String localAddressForCast(Context context) {
 		try {
-			WifiManager manager = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+			WifiManager manager = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
 			if (manager != null) {
 				WifiInfo info = manager.getConnectionInfo();
 				int address = info == null ? 0 : info.getIpAddress();

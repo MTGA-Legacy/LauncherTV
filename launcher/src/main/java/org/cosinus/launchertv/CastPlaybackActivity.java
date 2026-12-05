@@ -34,6 +34,7 @@ public class CastPlaybackActivity extends Activity {
 	private boolean relativeStartPosition;
 	private MediaPlayer preparedPlayer;
 	private int playbackVolume = 100;
+	private long genericStartPositionSeconds;
 
 	private final BroadcastReceiver commandReceiver = new BroadcastReceiver() {
 		@Override
@@ -64,8 +65,9 @@ public class CastPlaybackActivity extends Activity {
 			public void onPrepared(MediaPlayer mediaPlayer) {
 				preparedPlayer = mediaPlayer;
 				preparedPlayer.setVolume(playbackVolume / 100.0f, playbackVolume / 100.0f);
-				if (airPlayMode && startPosition > 0) {
-					long positionMs = relativeStartPosition
+				if ((airPlayMode && startPosition > 0) || genericStartPositionSeconds > 0) {
+					long positionMs = genericStartPositionSeconds > 0 ? genericStartPositionSeconds * 1000L
+							: relativeStartPosition
 							? (long) (videoView.getDuration() * startPosition)
 							: (long) (startPosition * 1000.0);
 					videoView.seekTo((int) Math.max(0, positionMs));
@@ -150,6 +152,8 @@ public class CastPlaybackActivity extends Activity {
 		startPosition = intent == null ? 0 : intent.getDoubleExtra(AirPlayReceiverService.EXTRA_START_POSITION, 0);
 		playbackVolume = intent == null ? playbackVolume
 				: intent.getIntExtra(CastReceiverService.EXTRA_VOLUME, playbackVolume);
+		genericStartPositionSeconds = intent == null ? 0
+				: intent.getLongExtra(CastReceiverService.EXTRA_START_POSITION_SECONDS, 0);
 		relativeStartPosition = intent != null
 				&& intent.getBooleanExtra(AirPlayReceiverService.EXTRA_START_POSITION_RELATIVE, true);
 		if (url == null || url.length() == 0) {

@@ -1,0 +1,23 @@
+# 乐播 / Lelink 接收端
+
+MTGA LauncherTV 现在内置 Lelink v1 接收层，代码位于
+`launcher/src/main/java/org/cosinus/launchertv/LelinkReceiver.java`。实现参考了
+[macast-lelink-plugin](https://github.com/ukewu/macast-lelink-plugin) 的 MIT 许可协议笔记，
+按 Java 和 Android API 19 重新实现，没有复制其 Python 运行时。
+
+## 已接入
+
+- UDP `25353` 的 `magic-number:PTBL` 发现和 `vv=0` 接收端公告；
+- HTTP URL 推送：`/server-info`、`/play`、`/send_videoInfo`；
+- 播放控制：`/rate`、`/scrub`、`/stop`、`/app_stop_url`、`/close_cast`；
+- Lelink v1 镜像：RTSP `GET`、`SETUP`、`RECORD`、`TEARDOWN` 和私有 128 字节帧头；
+- H.264 SPS/PPS 配置、Annex-B 帧和 API19 `MediaCodec` 解码；
+- 与现有 DLNA、AirPlay 1 共用后台服务，但端口和发现协议相互独立。
+
+## 当前边界
+
+- 只声明 Lelink v1（`vv=0`）；Lelink v2 的 SRP6、Ed25519 和 ChaCha20 加密通道没有伪装成已完成；
+- 镜像音频、触控反控、H.265/HEVC 镜像和 `/reverse` 事件通道尚未接入；
+- URL 播放实际支持的编码、HLS 和 DRM 仍由电视 API19 `MediaPlayer` 决定。
+
+本功能和原有投屏服务一起随 `CastReceiverService` 开机启动并保持后台运行。

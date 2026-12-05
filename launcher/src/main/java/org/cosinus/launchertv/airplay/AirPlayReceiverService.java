@@ -137,6 +137,37 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
         return mirroring;
     }
 
+    /** Accepts the H.264 video portion of a Lelink v1 mirror session. */
+    public void acceptLelinkMirrorConfig(byte[] sps, byte[] pps, int width, int height) {
+        if (sps == null || pps == null || sps.length == 0 || pps.length == 0) {
+            return;
+        }
+        mirroring = true;
+        clientName = "Lelink device";
+        videoRenderer.onParameters(sps, pps, width, height);
+        updateActivityStatus();
+        showDisplay();
+    }
+
+    /** Accepts one H.264 access unit from a Lelink v1 mirror session. */
+    public void acceptLelinkMirrorFrame(byte[] frame, boolean keyFrame, int width, int height) {
+        if (!mirroring || frame == null || frame.length == 0) {
+            return;
+        }
+        videoRenderer.onFrame(frame, System.nanoTime(), keyFrame);
+    }
+
+    /** Ends the display state for a Lelink v1 mirror session. */
+    public void acceptLelinkMirrorStopped() {
+        if (!mirroring) {
+            return;
+        }
+        mirroring = false;
+        videoRenderer.reset();
+        updateActivityStatus();
+        closeDisplayIfIdle();
+    }
+
     /** Ends the current AirPlay session, as when the user presses Back on the display. */
     void disconnectClient() {
         final AirPlayServer current = server;
