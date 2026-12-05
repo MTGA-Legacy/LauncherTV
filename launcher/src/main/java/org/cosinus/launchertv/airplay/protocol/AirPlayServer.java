@@ -345,6 +345,7 @@ public final class AirPlayServer {
         /** True when the sender selected the modern streamConnections audio layout. */
         boolean audioUsesStreamConnections;
         float audioVolumeDb;
+        NowPlayingInfo nowPlayingInfo;
         boolean announcedClient;
         boolean recorded;
         boolean ptpSession;
@@ -665,6 +666,11 @@ public final class AirPlayServer {
                 if (path.equals("/feedback")) {
                     response.body("application/x-apple-binary-plist", BinaryPropertyList.write(activeStreams()));
                 }
+            } else if (method.equals("POST") && path.equals("/command")) {
+                // Native AirPlay 2 senders may carry MediaRemote metadata and
+                // playback state on the encrypted RTSP connection instead of
+                // the separate event socket.
+                handleCommand(BinaryPropertyList.parseDictionary(request.body));
             } else if (method.equals("SETMAGICCOOKIE")) {
                 // iOS 17 sends this RTSP keep-alive before the next feedback request.
                 // The cookie is opaque to a receiver, so a normal 200 response is enough.
@@ -839,6 +845,14 @@ public final class AirPlayServer {
             }
             try {
                 Map<String, Object> command = BinaryPropertyList.parseDictionary(request.body);
+                handleCommand(command);
+            } catch (RuntimeException error) {
+                ReceiverLog.w(TAG, "Invalid AirPlay event command", error);
+            }
+        }
+
+        private void handleCommand(Map<String, Object> command) {
+            try {
                 String type = stringValue(command.get("type"), "");
                 if ("updateTimingPeerInfo".equals(type)) {
                     Object value = command.get("value");
@@ -856,6 +870,16 @@ public final class AirPlayServer {
                     // receiver's display is fixed, but the event still needs a
                     // successful response to keep the encrypted channel alive.
                     ReceiverLog.i(TAG, "AirPlay event updateInfo");
+                    return;
+                }
+                if ("updateMRNowPlayingInfo".equals(type)) {
+                    nowPlayingInfo = AirPlayMetadata.parseMediaRemote(command, nowPlayingInfo);
+                    listener.onNowPlaying(nowPlayingInfo);
+                    return;
+                }
+                if ("updateMRPlaybackState".equals(type)) {
+                    nowPlayingInfo = AirPlayMetadata.parseMediaRemote(command, nowPlayingInfo);
+                    listener.onNowPlaying(nowPlayingInfo);
                     return;
                 }
                 if (!"sendMediaRemoteCommand".equals(type)) {
@@ -888,7 +912,7 @@ public final class AirPlayServer {
                     listener.onVideoUrlStopped();
                 }
             } catch (RuntimeException error) {
-                ReceiverLog.w(TAG, "Invalid AirPlay event command", error);
+                ReceiverLog.w(TAG, "Invalid AirPlay MediaRemote command", error);
             }
         }
 
@@ -1468,6 +1492,17 @@ public final class AirPlayServer {
                     } catch (NumberFormatException error) {
                         ReceiverLog.w(TAG, "Bad volume parameter: " + text);
                     }
+                }
+            } else if (contentType.toLowerCase(Locale.US).contains("dmap-tagged")) {
+                nowPlayingInfo = AirPlayMetadata.parseDmap(request.body);
+                listener.onNowPlaying(nowPlayingInfo);
+            } else if (contentType.toLowerCase(Locale.US).startsWith("image/")) {
+                if (request.body.length > 0) {
+                    NowPlayingInfo previous = nowPlayingInfo == null
+                            ? new NowPlayingInfo(null, null, null, 0.0, 0.0, 1.0f, null, null)
+                            : nowPlayingInfo;
+                    nowPlayingInfo = previous.withArtwork(contentType, request.body);
+                    listener.onNowPlaying(nowPlayingInfo);
                 }
             }
         }

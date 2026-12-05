@@ -33,6 +33,7 @@ import org.cosinus.launchertv.airplay.protocol.ReceiverConfiguration;
 import org.cosinus.launchertv.airplay.protocol.ReceiverListener;
 import org.cosinus.launchertv.airplay.protocol.ReceiverLog;
 import org.cosinus.launchertv.CastReceiverService;
+import org.cosinus.launchertv.airplay.protocol.NowPlayingInfo;
 
 /**
  * Foreground service that keeps the receiver discoverable, owns the network servers, and routes
@@ -97,6 +98,7 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
     private volatile boolean videoUrlPlaying;
     private volatile String clientName;
     private volatile Bitmap photo;
+    private volatile NowPlayingInfo nowPlayingInfo;
 
     static void start(Context context) {
         startWithIntent(context, new Intent(context, AirPlayReceiverService.class));
@@ -216,6 +218,7 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
         }
         photoShowing = false;
         photo = null;
+        nowPlayingInfo = null;
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -428,7 +431,8 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
         } else if (mirroring) {
             activity = "Mirroring " + client;
         } else if (audioPlaying) {
-            activity = "Playing audio from " + client;
+            NowPlayingInfo track = nowPlayingInfo;
+            activity = "Playing " + (track == null ? "audio" : track.displayTitle()) + " from " + client;
         } else if (photoShowing) {
             activity = "Showing a photo";
         } else if (videoUrlPlaying) {
@@ -513,6 +517,7 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
         videoUrlPlaying = false;
         photoShowing = false;
         photo = null;
+        nowPlayingInfo = null;
         videoRenderer.reset();
         audioRenderer.stop();
         broadcastVideoCommand(CastReceiverService.COMMAND_STOP, 0);
@@ -591,6 +596,12 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
     public void onVolume(float decibels) {
         ReceiverLog.i(TAG, "Volume " + decibels + " dB");
         audioRenderer.setVolume(decibels);
+    }
+
+    @Override
+    public void onNowPlaying(NowPlayingInfo info) {
+        nowPlayingInfo = info;
+        updateActivityStatus();
     }
 
     @Override

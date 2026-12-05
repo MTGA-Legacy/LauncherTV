@@ -48,6 +48,9 @@ public interface ReceiverListener {
     /** Volume in AirPlay decibels: 0 is full scale, -30 the quietest audible step, -144 mute. */
     void onVolume(float decibels);
 
+    /** Now-playing title, progress and optional artwork from the sender. */
+    void onNowPlaying(NowPlayingInfo info);
+
     /** A still image (JPEG) sent with the AirPlay photo protocol. */
     void onPhoto(byte[] image);
 

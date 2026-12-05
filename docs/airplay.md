@@ -15,6 +15,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - Legacy Pairing、FairPlay SAP v1 和 AirPlay timing；
 - AirPlay 2 实验性 HAP Pair-Setup/Pair-Verify、HKDF 和 ChaCha20-Poly1305 控制通道；
 - AirPlay 2 HAP 镜像视频 ChaCha20-Poly1305（128 字节视频头作为 AAD、逐帧 nonce）和旧 AES-CTR 兼容路径；
+- AirPlay 2 `updateMRNowPlayingInfo` / `updateMRPlaybackState` 正在播放信息，以及 AirPlay 1 DMAP 标题、艺术家、专辑、进度和封面；元数据会进入后台服务状态通知；
 - Android `MediaCodec`、`AudioTrack` 硬件/系统解码。
 
 ## API 19 适配
@@ -37,6 +38,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 2 事件通道建立后会主动发送一次 `updateInfo`，并接受发送端后续的事件命令；镜像视频数据端口支持同一会话断线重连；
 - 镜像 AVCC access unit 会剥离 AUD、SPS、PPS 后再送入 API 19 解码器；发送端在帧内更新参数集时，会先刷新解码器配置再交付视频帧；
 - 原生 AirPlay 音量设置会同步到 `GET_PARAMETER` 查询响应，发送端读取时不会再看到固定的最大音量；
+- 现在播放元数据在连接结束时清理；封面保留为原始 JPEG/PNG 字节，不会阻塞 API 19 的媒体解码线程；
 - AirPlay realtime `FLUSH` 会读取 `RTP-Info` 中的 `seq`，从发送端指定的新帧序号恢复接收，避免把跳转前的迟到数据送入解码器；
 - AirPlay 音频控制口同时识别 AirPlay 1 的 20 字节 NTP `0xD4` sync 和 AirPlay 2 的 28 字节 PTP `0xD7` sync；已有 timing exchange 可用时，会用发送端 NTP 偏移细化 RTP 播放锚点；没有新鲜偏移时仍回退到本机到达时间；
 - AirPlay 2 buffered type 103 使用大端长度前缀和 23 位 RTP wire sequence，支持 `FLUSHBUFFERED` 按 `flushUntilSeq` 或 `flushUntilTS` 丢弃旧缓冲包；
