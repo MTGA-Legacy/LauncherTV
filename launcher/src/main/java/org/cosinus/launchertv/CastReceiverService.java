@@ -326,6 +326,30 @@ public class CastReceiverService extends Service {
 			}
 
 			@Override
+			public void onMirrorAudioStarted(int sampleRate, int samplesPerFrame) {
+				AirPlayReceiverService receiver = AirPlayReceiverService.instance();
+				if (receiver != null) {
+					receiver.acceptLelinkMirrorAudioStarted(sampleRate, samplesPerFrame);
+				}
+			}
+
+			@Override
+			public void onMirrorAudioFrame(byte[] frame) {
+				AirPlayReceiverService receiver = AirPlayReceiverService.instance();
+				if (receiver != null) {
+					receiver.acceptLelinkMirrorAudioFrame(frame);
+				}
+			}
+
+			@Override
+			public void onMirrorAudioStopped() {
+				AirPlayReceiverService receiver = AirPlayReceiverService.instance();
+				if (receiver != null) {
+					receiver.acceptLelinkMirrorAudioStopped();
+				}
+			}
+
+			@Override
 			public void onMirrorStopped() {
 				AirPlayReceiverService receiver = AirPlayReceiverService.instance();
 				if (receiver != null) {

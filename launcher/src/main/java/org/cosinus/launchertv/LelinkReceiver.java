@@ -1,9 +1,8 @@
 /*
  * Lelink v1 receiver for MTGA LauncherTV.
  *
- * The wire format is implemented from the MIT licensed macast-lelink-plugin
- * protocol notes. Lelink v2 encryption and mirror audio are intentionally not
- * advertised by this receiver.
+ * The wire format is implemented from public Lelink v1 protocol notes.
+ * Lelink v2 encryption is not advertised by this receiver.
  */
 
 package org.cosinus.launchertv;
@@ -66,6 +65,9 @@ public final class LelinkReceiver {
 		String getReverseEvent();
 		void onMirrorConfig(byte[] sps, byte[] pps, int width, int height);
 		void onMirrorFrame(byte[] frame, boolean keyFrame, int width, int height);
+		void onMirrorAudioStarted(int sampleRate, int samplesPerFrame);
+		void onMirrorAudioFrame(byte[] frame);
+		void onMirrorAudioStopped();
 		void onMirrorStopped();
 	}
 
@@ -83,6 +85,8 @@ public final class LelinkReceiver {
 	private Thread raopThread;
 	private Thread mirrorThread;
 	private Thread discoveryThread;
+	private volatile boolean mirrorAudioSupported;
+	private LelinkAudioReceiver mirrorAudioReceiver;
 	private int httpPort;
 	private int raopPort;
 	private int mirrorPort;
@@ -151,7 +155,7 @@ public final class LelinkReceiver {
 		raopServer = null;
 		mirrorServer = null;
 		discoverySocket = null;
-		callback.onMirrorStopped();
+		notifyMirrorStopped();
 	}
 
 	private void startMdns() {
@@ -479,14 +483,38 @@ public final class LelinkReceiver {
 				}
 				String extra = "CSeq: " + request.headers.get("cseq") + "\r\nSession: " + deviceId + "\r\n";
 				if ("SETUP".equals(request.method)) {
-					extra += "Transport: RTP/AVP/TCP;unicast;mode=record;server_port=" + mirrorPort + "\r\n";
+					if (request.path.toLowerCase(Locale.US).contains("/audio")) {
+						if (!mirrorAudioSupported) {
+							writeRtspResponse(socket, 415, "text/plain", new byte[0], extra);
+							continue;
+						}
+						int audioPort = startMirrorAudio(socket.getInetAddress());
+						String transport = value(request.headers, "transport");
+						if (transport == null || transport.length() == 0) {
+							transport = "RTP/AVP/UDP;unicast;mode=screen";
+						} else if (transport.endsWith(";")) {
+							transport = transport.substring(0, transport.length() - 1);
+						}
+						extra += "Transport: " + transport + ";server_port=" + audioPort
+								+ ";control_port=" + audioPort + ";timing_port=" + audioPort + "\r\n";
+					} else {
+						extra += "Transport: RTP/AVP/TCP;unicast;mode=record;server_port=" + mirrorPort + "\r\n";
+					}
 				}
-				writeResponse(socket, 200, "text/x-apple-plist+xml", body.getBytes(UTF8), extra);
+				if ("ANNOUNCE".equals(request.method)) {
+					stopMirrorAudio();
+					mirrorAudioSupported = supportsMirrorAudio(request.body);
+					Log.i(TAG, "Lelink mirror audio " + (mirrorAudioSupported ? "AAC-ELD/44100" : "unsupported SDP"));
+				}
+				if ("OPTIONS".equals(request.method)) {
+					extra += "Public: OPTIONS, ANNOUNCE, SETUP, RECORD, TEARDOWN, GET_PARAMETER, SET_PARAMETER\r\n";
+				}
+				writeRtspResponse(socket, 200, "text/x-apple-plist+xml", body.getBytes(UTF8), extra);
 				if ("RECORD".equals(request.method)) {
 					callback.onMirrorConfig(new byte[0], new byte[0], 1920, 1080);
 				}
 				if ("TEARDOWN".equals(request.method)) {
-					callback.onMirrorStopped();
+					notifyMirrorStopped();
 					break;
 				}
 			}
@@ -550,9 +578,73 @@ public final class LelinkReceiver {
 		} catch (IOException exception) {
 			Log.d(TAG, "Lelink mirror data closed");
 		} finally {
-			callback.onMirrorStopped();
+			notifyMirrorStopped();
 			close(socket);
 		}
+	}
+
+	private int startMirrorAudio(InetAddress clientAddress) throws IOException {
+		LelinkAudioReceiver receiver;
+		synchronized (this) {
+			if (mirrorAudioReceiver != null) {
+				return mirrorAudioReceiver.localPort();
+			}
+			receiver = new LelinkAudioReceiver(clientAddress,
+				new LelinkAudioReceiver.Callback() {
+					@Override
+					public void onAudioStarted() {
+						callback.onMirrorAudioStarted(44100, 480);
+					}
+
+					@Override
+					public void onAudioFrame(byte[] frame) {
+						callback.onMirrorAudioFrame(frame);
+					}
+
+					@Override
+					public void onAudioStopped() {
+						callback.onMirrorAudioStopped();
+					}
+				});
+			mirrorAudioReceiver = receiver;
+		}
+		receiver.start();
+		return receiver.localPort();
+	}
+
+	private void stopMirrorAudio() {
+		LelinkAudioReceiver receiver;
+		synchronized (this) {
+			receiver = mirrorAudioReceiver;
+			mirrorAudioReceiver = null;
+		}
+		if (receiver != null) {
+			receiver.stop();
+		}
+	}
+
+	private void notifyMirrorStopped() {
+		synchronized (this) {
+			mirrorAudioSupported = false;
+		}
+		stopMirrorAudio();
+		callback.onMirrorStopped();
+	}
+
+	private static boolean supportsMirrorAudio(byte[] sdp) {
+		String text = new String(sdp, UTF8).toLowerCase(Locale.US);
+		boolean mapping = false;
+		boolean format = false;
+		for (String line : text.split("\\r?\\n")) {
+			String value = line.trim();
+			if (value.startsWith("a=rtpmap:96") && value.contains("mpeg4-generic/44100/2")) {
+				mapping = true;
+			} else if (value.startsWith("a=fmtp:96") && value.contains("mode=aac-eld")
+					&& value.contains("constantduration=480")) {
+				format = true;
+			}
+		}
+		return mapping && format;
 	}
 
 	/** Lelink v1 encrypts a block-aligned part of each IDR frame, leaving the NAL header and tail clear. */
@@ -830,14 +922,25 @@ public final class LelinkReceiver {
 
 	private static void writeResponse(Socket socket, int code, String type, byte[] body)
 			throws IOException {
-		writeResponse(socket, code, type, body, "");
+		writeResponse(socket, "HTTP/1.1", code, type, body, "");
 	}
 
 	private static void writeResponse(Socket socket, int code, String type, byte[] body,
 			String extra) throws IOException {
+		writeResponse(socket, "HTTP/1.1", code, type, body, extra);
+	}
+
+	private static void writeRtspResponse(Socket socket, int code, String type, byte[] body,
+			String extra) throws IOException {
+		writeResponse(socket, "RTSP/1.0", code, type, body, extra);
+	}
+
+	private static void writeResponse(Socket socket, String protocol, int code, String type,
+			byte[] body, String extra) throws IOException {
 		BufferedOutputStream output = new BufferedOutputStream(socket.getOutputStream());
-		String reason = code == 200 ? "OK" : code == 500 ? "Internal Server Error" : "Bad Request";
-		String header = "HTTP/1.1 " + code + " " + reason + "\r\n"
+		String reason = code == 200 ? "OK" : code == 415 ? "Unsupported Media Type"
+				: code == 500 ? "Internal Server Error" : "Bad Request";
+		String header = protocol + " " + code + " " + reason + "\r\n"
 				+ extra + "Content-Type: " + type + "\r\nContent-Length: " + body.length
 				+ "\r\nConnection: keep-alive\r\n\r\n";
 		output.write(header.getBytes(ASCII));

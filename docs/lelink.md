@@ -15,14 +15,17 @@ MTGA LauncherTV 现在内置 Lelink v1 接收层，代码位于
 - 播放控制：`/rate`、`/scrub`、`/stop`、`/app_stop_url`、`/close_cast`，以及 `/add_volume`、`/sub_volume`、`/volume_up`、`/volume_down`；
 - `/scrub`、音量控制和 `/playback-info` 会返回当前播放位置、时长、状态和音量，供发送端更新进度条；
 - `/reverse` 长连接事件通道：101 升级后持续发送播放状态、URL ID、时长和位置；`/scrub` 同时接受查询参数和正文参数；
-- Lelink v1 镜像：RTSP `GET`、`SETUP`、`RECORD`、`TEARDOWN` 和私有 128 字节帧头；收到 `stream-time` 时会按 HappyCast v1 规则解密 IDR 帧，并统一转换为 Annex-B H.264；
+- Lelink v1 镜像：RTSP `GET`、`ANNOUNCE`、`SETUP`、`RECORD`、`TEARDOWN` 和私有 128 字节帧头；收到 `stream-time` 时按 HappyCast v1 规则解密 IDR 帧并转换为 Annex-B H.264；
+- 镜像 AAC-ELD 音轨：解析 44.1 kHz 双声道、每帧 480 个采样的 SDP；为 RTP/UDP 协商独立音频端口，按 RTP 序号去重后复用 API 19 `MediaCodec` 解码和 `AudioTrack` 输出；
 - H.264 SPS/PPS 配置、Annex-B 帧和 API19 `MediaCodec` 解码；
 - 与现有 DLNA、AirPlay 1 共用后台服务，但端口和发现协议相互独立。
 
 ## 当前边界
 
 - 只声明 Lelink v1（`vv=0`）；Lelink v2 的 SRP6、Ed25519 和 ChaCha20 加密通道没有伪装成已完成；
-- 镜像音频、触控反控和 H.265/HEVC 镜像尚未接入；
+- 目前只接入公开实现验证过的 AAC-ELD 44.1 kHz 双声道镜像音轨；其他镜像音频格式、触控反控和 H.265/HEVC 镜像尚未接入；
 - URL 播放实际支持的编码、HLS 和 DRM 仍由电视 API19 `MediaPlayer` 决定。
 
 本功能和原有投屏服务一起随 `CastReceiverService` 开机启动并保持后台运行。
+
+音频 RTP/SDP 行为参考 [Nubia Link Linux](https://github.com/wangshuo1468/nubia-link-linux) 的 Apache-2.0 开源实现；本项目按 Android Java / API 19 接收和解码路径独立实现，没有复制其 FFmpeg 解码器代码。

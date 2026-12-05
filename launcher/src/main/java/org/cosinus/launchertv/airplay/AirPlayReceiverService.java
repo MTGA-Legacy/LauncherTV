@@ -157,6 +157,25 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
         videoRenderer.onFrame(frame, System.nanoTime(), keyFrame);
     }
 
+    /** Starts the shared AAC-ELD output for a Lelink v1 mirror audio track. */
+    public void acceptLelinkMirrorAudioStarted(int sampleRate, int samplesPerFrame) {
+        onAudioStarted(8, samplesPerFrame, sampleRate, true);
+    }
+
+    /** Queues one raw AAC-ELD access unit received from a Lelink RTP packet. */
+    public void acceptLelinkMirrorAudioFrame(byte[] frame) {
+        if (audioPlaying && frame != null && frame.length > 0) {
+            onAudioFrame(frame, 0);
+        }
+    }
+
+    /** Stops audio output when the Lelink mirror audio track closes. */
+    public void acceptLelinkMirrorAudioStopped() {
+        if (audioPlaying) {
+            onAudioStopped();
+        }
+    }
+
     /** Ends the display state for a Lelink v1 mirror session. */
     public void acceptLelinkMirrorStopped() {
         if (!mirroring) {
