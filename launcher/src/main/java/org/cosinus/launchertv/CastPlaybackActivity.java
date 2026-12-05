@@ -79,7 +79,7 @@ public class CastPlaybackActivity extends Activity {
 		videoView.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
 			@Override
 			public void onCompletion(MediaPlayer mediaPlayer) {
-				sendPlayerState("STOPPED");
+				sendPlayerState("STOPPED", true);
 				finish();
 			}
 		});
@@ -203,6 +203,10 @@ public class CastPlaybackActivity extends Activity {
 	}
 
 	private void sendPlayerState(String state) {
+		sendPlayerState(state, false);
+	}
+
+	private void sendPlayerState(String state, boolean completed) {
 		if (airPlayMode) {
 			Intent intent = new Intent(this, AirPlayReceiverService.class)
 					.setAction(AirPlayReceiverService.ACTION_PLAYER_STATE)
@@ -213,6 +217,7 @@ public class CastPlaybackActivity extends Activity {
 		Intent intent = new Intent(this, CastReceiverService.class)
 				.setAction(CastReceiverService.ACTION_PLAYER_STATE)
 				.putExtra(CastReceiverService.EXTRA_STATE, state)
+				.putExtra(CastReceiverService.EXTRA_COMPLETED, completed)
 				.putExtra(CastReceiverService.EXTRA_POSITION_MS,
 						videoView == null ? 0 : videoView.getCurrentPosition())
 				.putExtra(CastReceiverService.EXTRA_DURATION_MS,

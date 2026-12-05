@@ -18,7 +18,9 @@ Android API 19 可用的 Java `Service`、`ServerSocket` 和 `MediaPlayer` 实�
 
 ## 支持的控制
 
-当前实现覆盖 `SetAVTransportURI`、`Play`、`Pause`、`Stop`、`Seek`、传输状态、播放位置和基础音量命令。播放地址交给电视系统 `MediaPlayer`，因此实际支持的协议、HLS 编码和 DRM 能力仍取决于电视固件；这些边界需要通过 GitHub Actions 生成 APK 后在目标电视上验证。
+当前实现覆盖 `SetAVTransportURI`、`SetNextAVTransportURI`、`Play`、`Pause`、`Stop`、`Seek`、传输状态、播放位置和基础音量命令。设置下一 URI 后，当前媒体自然播放结束会自动切换到下一条；手动 Stop 不会触发队列切换。播放地址交给电视系统 `MediaPlayer`，因此实际支持的协议、HLS 编码和 DRM 能力仍取决于电视固件；这些边界需要通过 GitHub Actions 生成 APK 后在目标电视上验证。
+
+SSDP 会响应 `ssdp:all`、`upnp:rootdevice`、`MediaRenderer:1`，以及常见客户端直接搜索的 `AVTransport:1`、`RenderingControl:1` 和 `ConnectionManager:1`。设备描述、SCPD 和控制 URL 允许带查询参数，兼容部分手机投屏 SDK 的请求格式。
 
 ### DLNA GENA 状态事件
 

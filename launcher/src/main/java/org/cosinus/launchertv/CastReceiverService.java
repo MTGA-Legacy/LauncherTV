@@ -67,6 +67,7 @@ public class CastReceiverService extends Service {
 	public static final String EXTRA_STATE = "state";
 	public static final String EXTRA_POSITION_MS = "position_ms";
 	public static final String EXTRA_DURATION_MS = "duration_ms";
+	public static final String EXTRA_COMPLETED = "completed";
 
 	public static final String COMMAND_PLAY = "play";
 	public static final String COMMAND_PAUSE = "pause";
@@ -94,6 +95,9 @@ public class CastReceiverService extends Service {
 	private LelinkReceiver lelinkReceiver;
 	private WifiManager.MulticastLock multicastLock;
 	private String currentUri = "";
+	private String currentUriMetaData = "";
+	private String nextUri = "";
+	private String nextUriMetaData = "";
 	private String transportState = "STOPPED";
 	private long positionMs;
 	private long durationMs;
@@ -387,7 +391,7 @@ public class CastReceiverService extends Service {
 		if (!"ssdp:all".equals(lower)
 				&& !"upnp:rootdevice".equals(lower)
 				&& !DEVICE_UUID.equalsIgnoreCase(searchTarget)
-				&& !lower.contains("mediarenderer") && !dial) {
+				&& !isUpnpSearchTarget(lower) && !dial) {
 			return;
 		}
 		String address = localAddress();
@@ -416,6 +420,13 @@ public class CastReceiverService extends Service {
 		if ("ssdp:all".equals(lower)) {
 			sendDialSearchResponse(socket, request);
 		}
+	}
+
+	private boolean isUpnpSearchTarget(String searchTarget) {
+		return searchTarget.contains("mediarenderer")
+				|| searchTarget.contains("avtransport")
+				|| searchTarget.contains("renderingcontrol")
+				|| searchTarget.contains("connectionmanager");
 	}
 
 	private void sendDialSearchResponse(MulticastSocket socket, DatagramPacket request)
@@ -521,10 +532,21 @@ public class CastReceiverService extends Service {
 		if ("SetAVTransportURI".equals(action)) {
 			synchronized (stateLock) {
 				currentUri = unescape(xmlTag(body, "CurrentURI"));
+				currentUriMetaData = unescape(xmlTag(body, "CurrentURIMetaData"));
+				nextUri = "";
+				nextUriMetaData = "";
 				positionMs = 0;
 				durationMs = 0;
 				positionAnchorMs = System.currentTimeMillis();
 				transportState = "STOPPED";
+			}
+			notifyEventChange("AVTransport");
+			return;
+		}
+		if ("SetNextAVTransportURI".equals(action)) {
+			synchronized (stateLock) {
+				nextUri = unescape(xmlTag(body, "NextURI"));
+				nextUriMetaData = unescape(xmlTag(body, "NextURIMetaData"));
 			}
 			notifyEventChange("AVTransport");
 			return;
@@ -636,13 +658,30 @@ public class CastReceiverService extends Service {
 		if (state == null) {
 			return;
 		}
+		boolean completed = intent.getBooleanExtra(EXTRA_COMPLETED, false);
+		boolean startNext = false;
 		synchronized (stateLock) {
-			transportState = state;
-			positionMs = intent.getLongExtra(EXTRA_POSITION_MS, positionMs);
-			durationMs = intent.getLongExtra(EXTRA_DURATION_MS, durationMs);
-			positionAnchorMs = System.currentTimeMillis();
+			if (completed && "STOPPED".equals(state) && nextUri.length() > 0) {
+				currentUri = nextUri;
+				currentUriMetaData = nextUriMetaData;
+				nextUri = "";
+				nextUriMetaData = "";
+				positionMs = 0;
+				durationMs = 0;
+				transportState = "PLAYING";
+				positionAnchorMs = System.currentTimeMillis();
+				startNext = true;
+			} else {
+				transportState = state;
+				positionMs = intent.getLongExtra(EXTRA_POSITION_MS, positionMs);
+				durationMs = intent.getLongExtra(EXTRA_DURATION_MS, durationMs);
+				positionAnchorMs = System.currentTimeMillis();
+			}
 		}
 		notifyEventChange("AVTransport");
+		if (startNext) {
+			startPlaybackActivity();
+		}
 	}
 
 	private void setTransportState(String state) {
@@ -768,17 +807,24 @@ public class CastReceiverService extends Service {
 		long position;
 		long duration;
 		String uri;
+		String uriMetaData;
+		String queuedUri;
 		int currentVolume;
 		synchronized (stateLock) {
 			state = transportState;
 			position = getPositionMsLocked();
 			duration = durationMs;
 			uri = currentUri;
+			uriMetaData = currentUriMetaData;
+			queuedUri = nextUri;
 			currentVolume = volume;
 		}
 		String event = "<Event xmlns=\"urn:schemas-upnp-org:metadata-1-0/AVT/\">"
 				+ "<InstanceID val=\"0\" TransportState=\"" + escapeXml(state)
 				+ "\" CurrentTrackURI=\"" + escapeXml(uri) + "\""
+				+ " CurrentTrackMetaData=\"" + escapeXml(uriMetaData) + "\""
+				+ " CurrentTrackDuration=\"" + formatTime(duration) + "\""
+				+ " NextTrackURI=\"" + escapeXml(queuedUri) + "\""
 				+ " RelativeTimePosition=\"" + formatTime(position) + "\""
 				+ " TrackDuration=\"" + formatTime(duration) + "\"/></Event>";
 		String body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
@@ -872,6 +918,11 @@ public class CastReceiverService extends Service {
 					+ "<argument><name>CurrentURIMetaData</name><direction>in</direction><relatedStateVariable>AVTransportURIMetaData</relatedStateVariable></argument>"
 					+ "</argumentList></action>"
 					+ simpleAction("Play", "Speed") + simpleAction("Pause", null) + simpleAction("Stop", null)
+				+ "<action><name>SetNextAVTransportURI</name><argumentList>"
+				+ "<argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>"
+				+ "<argument><name>NextURI</name><direction>in</direction><relatedStateVariable>AVTransportURI</relatedStateVariable></argument>"
+				+ "<argument><name>NextURIMetaData</name><direction>in</direction><relatedStateVariable>AVTransportURIMetaData</relatedStateVariable></argument>"
+				+ "</argumentList></action>"
 					+ simpleAction("Seek", "Unit|Target") + simpleAction("GetTransportInfo", null)
 					+ simpleAction("GetPositionInfo", null) + simpleAction("GetMediaInfo", null)
 					+ simpleAction("GetDeviceCapabilities", null) + simpleAction("GetTransportSettings", null)
@@ -923,19 +974,22 @@ public class CastReceiverService extends Service {
 		}
 		if ("GetPositionInfo".equals(action)) {
 			synchronized (stateLock) {
-				return "<Track>1</Track><TrackDuration>" + formatTime(durationMs)
+					return "<Track>1</Track><TrackDuration>" + formatTime(durationMs)
 						+ "</TrackDuration><RelTime>" + formatTime(getPositionMsLocked())
 						+ "</RelTime><AbsTime>" + formatTime(getPositionMsLocked())
 						+ "</AbsTime><TrackURI>" + escapeXml(currentUri)
-						+ "</TrackURI><TrackMetaData></TrackMetaData>";
+						+ "</TrackURI><TrackMetaData>" + escapeXml(currentUriMetaData)
+						+ "</TrackMetaData>";
 			}
 		}
 		if ("GetMediaInfo".equals(action)) {
 			synchronized (stateLock) {
 				return "<NrTracks>1</NrTracks><MediaDuration>" + formatTime(durationMs)
 						+ "</MediaDuration><CurrentURI>" + escapeXml(currentUri)
-						+ "</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>"
-						+ "<NextURI></NextURI><NextURIMetaData></NextURIMetaData>"
+						+ "</CurrentURI><CurrentURIMetaData>" + escapeXml(currentUriMetaData)
+						+ "</CurrentURIMetaData>"
+						+ "<NextURI>" + escapeXml(nextUri) + "</NextURI><NextURIMetaData>"
+						+ escapeXml(nextUriMetaData) + "</NextURIMetaData>"
 						+ "<PlayMedium>NETWORK</PlayMedium><RecordMedium>NOT_IMPLEMENTED</RecordMedium>"
 						+ "<WriteStatus>NOT_IMPLEMENTED</WriteStatus>";
 			}
@@ -1135,6 +1189,10 @@ public class CastReceiverService extends Service {
 				String[] requestParts = requestLine.split(" ");
 				String method = requestParts.length > 0 ? requestParts[0] : "";
 				String path = requestParts.length > 1 ? requestParts[1] : "/";
+				int queryStart = path.indexOf('?');
+				if (queryStart >= 0) {
+					path = path.substring(0, queryStart);
+				}
 				String soapAction = "";
 				int length = 0;
 				Map<String, String> headers = new HashMap<String, String>();
