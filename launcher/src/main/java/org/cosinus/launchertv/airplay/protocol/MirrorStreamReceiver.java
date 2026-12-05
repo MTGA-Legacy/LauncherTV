@@ -3,10 +3,12 @@ package org.cosinus.launchertv.airplay.protocol;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.util.Arrays;
 
 /**
  * Receives the screen mirroring stream: a TCP connection carrying 128-byte headers, each followed
@@ -28,6 +30,10 @@ final class MirrorStreamReceiver {
 
     private long framesReceived;
     private long bytesReceived;
+    private byte[] sequenceParameterSet;
+    private byte[] pictureParameterSet;
+    private int videoWidth;
+    private int videoHeight;
 
     MirrorStreamReceiver(MediaKeys.MirrorDecryptor decryptor, ReceiverListener listener) throws IOException {
         this.decryptor = decryptor;
@@ -171,9 +177,14 @@ final class MirrorStreamReceiver {
     }
 
     private void handleVideo(byte[] payload, int payloadLength, long timestamp) {
-        // Replace each 4-byte big-endian NAL length with an Annex B start code.
+        // Replace each AVCC length with an Annex B start code. Apple can repeat
+        // AUD/SPS/PPS in-band; the decoder already has them in csd-0/csd-1, so
+        // filter those NALs and refresh the parameters only when they change.
         boolean keyFrame = false;
         int position = 0;
+        byte[] inBandSps = null;
+        byte[] inBandPps = null;
+        ByteArrayOutputStream annexB = new ByteArrayOutputStream(payloadLength);
         while (position + 4 <= payloadLength) {
             int nalLength = ((payload[position] & 0xFF) << 24) | ((payload[position + 1] & 0xFF) << 16)
                     | ((payload[position + 2] & 0xFF) << 8) | (payload[position + 3] & 0xFF);
@@ -182,13 +193,21 @@ final class MirrorStreamReceiver {
                         + " at " + position + " of " + payloadLength + " (decryption out of step?)");
                 return;
             }
-            payload[position] = 0;
-            payload[position + 1] = 0;
-            payload[position + 2] = 0;
-            payload[position + 3] = 1;
             int nalType = payload[position + 4] & 0x1F;
-            if (nalType == 5) {
-                keyFrame = true;
+            int nalStart = position + 4;
+            if (nalType == 7) {
+                inBandSps = copyBytes(payload, nalStart, nalLength);
+            } else if (nalType == 8) {
+                inBandPps = copyBytes(payload, nalStart, nalLength);
+            } else if (nalType != 9) {
+                annexB.write(0);
+                annexB.write(0);
+                annexB.write(0);
+                annexB.write(1);
+                annexB.write(payload, nalStart, nalLength);
+                if (nalType == 5) {
+                    keyFrame = true;
+                }
             }
             position += 4 + nalLength;
         }
@@ -197,14 +216,29 @@ final class MirrorStreamReceiver {
                     + " bytes after NAL units");
             return;
         }
-        framesReceived++;
-        if (payloadLength == payload.length) {
-            listener.onVideoFrame(payload, TimingClient.ntpToNanoseconds(timestamp), keyFrame);
-        } else {
-            byte[] frame = new byte[payloadLength];
-            System.arraycopy(payload, 0, frame, 0, payloadLength);
-            listener.onVideoFrame(frame, TimingClient.ntpToNanoseconds(timestamp), keyFrame);
+        if (inBandSps != null || inBandPps != null) {
+            byte[] nextSps = inBandSps == null ? sequenceParameterSet : inBandSps;
+            byte[] nextPps = inBandPps == null ? pictureParameterSet : inBandPps;
+            if (nextSps != null && nextPps != null
+                    && (!Arrays.equals(sequenceParameterSet, nextSps)
+                    || !Arrays.equals(pictureParameterSet, nextPps))) {
+                sequenceParameterSet = nextSps;
+                pictureParameterSet = nextPps;
+                listener.onVideoParameters(nextSps, nextPps, videoWidth, videoHeight);
+            }
         }
+        byte[] frame = annexB.toByteArray();
+        if (frame.length == 0) {
+            return;
+        }
+        framesReceived++;
+        listener.onVideoFrame(frame, TimingClient.ntpToNanoseconds(timestamp), keyFrame);
+    }
+
+    private static byte[] copyBytes(byte[] data, int offset, int length) {
+        byte[] copy = new byte[length];
+        System.arraycopy(data, offset, copy, 0, length);
+        return copy;
     }
 
     private void handleParameterSets(byte[] header, byte[] payload, int payloadOption) {
@@ -257,6 +291,10 @@ final class MirrorStreamReceiver {
         ReceiverLog.i(TAG, "H.264 profile " + (payload[1] & 0xFF) + " level " + (payload[3] & 0xFF)
                 + ", picture " + width + "x" + height + ", source " + sourceWidth + "x" + sourceHeight
                 + ", option 0x" + Integer.toHexString(payloadOption));
+        sequenceParameterSet = sps;
+        pictureParameterSet = pps;
+        videoWidth = width;
+        videoHeight = height;
         listener.onVideoParameters(sps, pps, width, height);
     }
 
