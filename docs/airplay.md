@@ -32,7 +32,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 2 的 `SETRATEANCHORTIME` 会将 `rate=0/1` 传到音频输出，暂停时丢弃旧队列，恢复时继续接收新帧；PTP 锚点仍未用于精确的时钟重排；
 - AirPlay 2 PTP 会话现在为每个控制连接创建随机 UDP timing responder，返回 `timingPort` 并响应 RTP/NTP timing 与最小 PTP `Delay_Req`；这补上了此前返回 `timingPort=0` 的握手缺口，但尚未替代完整 Apple gPTP 主从时钟重排。
 - FairPlay DRM 内容（例如 Netflix、Apple TV+）不能保证工作；
-- Miracast、Chromecast 和乐播私有协议不属于此实现；
+- Miracast、Chromecast 和 Lelink v2 私有加密协议不属于此实现；Lelink v1 接收端见 `docs/lelink.md`；
 - 实际视频编码和 HLS/音频能力仍取决于电视固件的解码器。
 
 ## 许可证与来源

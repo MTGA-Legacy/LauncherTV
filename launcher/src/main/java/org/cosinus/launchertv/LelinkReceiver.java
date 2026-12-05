@@ -337,7 +337,7 @@ public final class LelinkReceiver {
 				} else {
 					callback.onResume();
 				}
-				writeResponse(socket, 200, "text/parameters", new byte[0]);
+				writeResponse(socket, 200, "text/parameters", callback.getPlaybackInfo().getBytes(UTF8));
 			} else if ("/scrub".equals(path)) {
 				Map<String, String> values = request.query;
 				if (request.body.length > 0) {
@@ -360,7 +360,7 @@ public final class LelinkReceiver {
 				writeResponse(socket, 200, "text/parameters", new byte[0]);
 			} else if ("/heartbat".equals(path) || "/feedback".equals(path)
 					|| "/lelink-feedback".equals(path)) {
-				writeResponse(socket, 200, "text/parameters", new byte[0]);
+				writeResponse(socket, 200, "text/parameters", callback.getPlaybackInfo().getBytes(UTF8));
 			} else if ("/reverse".equals(path)) {
 				handleReverse(socket);
 			} else {
