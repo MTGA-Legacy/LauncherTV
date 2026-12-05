@@ -24,7 +24,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 
 ## 限制
 
-- AirPlay 2 当前完成 HAP TLV8 配对、验证、持久化控制器身份、控制通道加密，以及将验证密钥传入现有媒体 SETUP；真实 Apple 客户端兼容性仍需电视联调；
+- AirPlay 2 当前完成 HAP TLV8 配对、M5 控制器签名校验、验证、持久化控制器身份、控制通道加密，以及将验证密钥传入现有媒体 SETUP；真实 Apple 客户端兼容性仍需电视联调；
 - URL 视频播放依赖电视系统 `MediaPlayer` 的格式、网络和 DRM 能力；
 - FairPlay DRM 内容（例如 Netflix、Apple TV+）不能保证工作；
 - Miracast、Chromecast 和乐播私有协议不属于此实现；

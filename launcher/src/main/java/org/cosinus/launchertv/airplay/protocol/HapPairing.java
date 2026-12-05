@@ -150,7 +150,16 @@ final class HapPairing {
                 encryptionKey, "PS-Msg05", values.get(HapTlv8.ENCRYPTED_DATA)));
         byte[] identifier = controller.get(HapTlv8.IDENTIFIER);
         byte[] publicKey = controller.get(HapTlv8.PUBLIC_KEY);
-        if (identifier == null || publicKey == null || publicKey.length != 32) {
+        byte[] signature = controller.get(HapTlv8.SIGNATURE);
+        if (identifier == null || publicKey == null || publicKey.length != 32
+                || signature == null || signature.length != 64) {
+            return HapTlv8.withError(6, 2);
+        }
+        byte[] controllerSignKey = HapCrypto.hkdf(srpKey, "Pair-Setup-Controller-Sign-Salt",
+                "Pair-Setup-Controller-Sign-Info", 32);
+        if (!verify(new Ed25519PublicKeyParameters(publicKey, 0),
+                HapCrypto.concatenate(controllerSignKey, identifier, publicKey), signature)) {
+            ReceiverLog.w("HapPairing", "Pair-Setup controller signature verification failed");
             return HapTlv8.withError(6, 2);
         }
         savedControllerIdentifier = identifier.clone();
