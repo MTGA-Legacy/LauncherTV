@@ -137,6 +137,22 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
         return mirroring;
     }
 
+    /** Requests a new IDR frame when the display surface has just been recreated. */
+    void requestKeyFrame() {
+        if (!mirroring) {
+            return;
+        }
+        final AirPlayServer current = server;
+        if (current != null) {
+            worker.post(new Runnable() {
+                @Override
+                public void run() {
+                    current.requestKeyFrame();
+                }
+            });
+        }
+    }
+
     /** Accepts the H.264 video portion of a Lelink v1 mirror session. */
     public void acceptLelinkMirrorConfig(byte[] sps, byte[] pps, int width, int height) {
         if (sps == null || pps == null || sps.length == 0 || pps.length == 0) {

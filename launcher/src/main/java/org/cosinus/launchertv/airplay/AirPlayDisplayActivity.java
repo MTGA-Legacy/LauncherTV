@@ -129,6 +129,7 @@ public final class AirPlayDisplayActivity extends Activity
 		AirPlayReceiverService service = AirPlayReceiverService.instance();
 		if (service != null) {
 			service.videoRenderer().setSurface(holder.getSurface());
+            service.requestKeyFrame();
 		}
 	}
 

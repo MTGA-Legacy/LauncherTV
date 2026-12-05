@@ -165,7 +165,10 @@ public final class AirPlayServer {
             byte[][] keys = owner.hapPairing.eventSessionKeys();
             InputStream in = keys == null ? rawIn : new HapFrameInputStream(rawIn, keys[1]);
             OutputStream out = keys == null ? rawOut : new HapFrameOutputStream(rawOut, keys[0]);
-            sendEventInfo(out, owner);
+            owner.setEventOutput(socket, out);
+            synchronized (owner) {
+                sendEventInfo(out, owner);
+            }
             while (running && owner.ownsEventSocket(socket)) {
                 ControlMessage request = ControlMessage.read(in);
                 if (request == null) {
@@ -188,7 +191,9 @@ public final class AirPlayServer {
                 if (cseq != null) {
                     response.header("CSeq", cseq);
                 }
-                response.write(out, request.protocol);
+                synchronized (owner) {
+                    response.write(out, request.protocol);
+                }
             }
         } catch (IOException | RuntimeException error) {
             if (running) {
@@ -226,6 +231,17 @@ public final class AirPlayServer {
         }
         if (current != null) {
             current.close();
+        }
+    }
+
+    /** Asks the active sender to refresh the picture after a surface reset. */
+    public void requestKeyFrame() {
+        Connection current;
+        synchronized (this) {
+            current = streamingConnection;
+        }
+        if (current != null) {
+            current.sendEventCommand("forceKeyFrame");
         }
     }
 
@@ -299,6 +315,8 @@ public final class AirPlayServer {
         final String sessionIdentifier = UUID.randomUUID().toString().replace("-", "");
         final LegacyPairing pairing;
         private Socket eventSocket;
+        private OutputStream eventOutput;
+        private int eventSequence;
         final org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay fairPlay =
                 new org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay();
         final HapPairing hapPairing = new HapPairing(configuration.identitySeed,
@@ -375,7 +393,8 @@ public final class AirPlayServer {
                         // token returned during SETUP. Pairing requests are not
                         // part of the media session.
                         if (recorded || request.method.equals("SETUP")
-                                || request.method.equals("RECORD")) {
+                                || request.method.equals("RECORD")
+                                || request.header("Session") != null) {
                             response.headers.put("Session", sessionIdentifier);
                         }
                     }
@@ -427,6 +446,8 @@ public final class AirPlayServer {
         synchronized void replaceEventSocket(Socket replacement) {
             Socket previous = eventSocket;
             eventSocket = replacement;
+            eventOutput = null;
+            eventSequence = 0;
             if (previous != null && previous != replacement) {
                 try {
                     previous.close();
@@ -439,9 +460,38 @@ public final class AirPlayServer {
             return eventSocket == candidate;
         }
 
+        synchronized void setEventOutput(Socket owner, OutputStream output) {
+            if (eventSocket == owner) {
+                eventOutput = output;
+                // CSeq 1 is used by the initial updateInfo request.
+                eventSequence = 2;
+            }
+        }
+
+        /** Requests a fresh IDR frame after the display surface is recreated. */
+        synchronized void sendEventCommand(String type) {
+            if (eventOutput == null || eventSocket == null || closed) {
+                return;
+            }
+            Map<String, Object> command = new LinkedHashMap<>();
+            command.put("type", type);
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("CSeq", Integer.toString(eventSequence++));
+            headers.put("Content-Type", "application/x-apple-binary-plist");
+            try {
+                ControlMessage.writeRequest(eventOutput, "POST", "/command", "RTSP/1.0", headers,
+                        BinaryPropertyList.write(command));
+            } catch (IOException error) {
+                ReceiverLog.w(TAG, "AirPlay event command failed: " + type, error);
+                closeEventSocket();
+            }
+        }
+
         synchronized void clearEventSocket(Socket candidate) {
             if (eventSocket == candidate) {
                 eventSocket = null;
+                eventOutput = null;
+                eventSequence = 0;
             }
         }
 
@@ -450,6 +500,8 @@ public final class AirPlayServer {
             synchronized (this) {
                 current = eventSocket;
                 eventSocket = null;
+                eventOutput = null;
+                eventSequence = 0;
             }
             if (current != null) {
                 try {
