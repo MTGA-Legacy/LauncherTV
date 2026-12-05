@@ -295,7 +295,7 @@ public final class AirPlayServer {
             if (method.equals("GET") && path.startsWith("/info")) {
                 response.body("application/x-apple-binary-plist", BinaryPropertyList.write(info(request)));
             } else if (method.equals("POST") && path.equals("/pair-setup")) {
-                if (isHapTlv(request.body)) {
+                if (isHapTlv(request)) {
                     response.body("application/octet-stream", hapPairing.handlePairSetup(request.body));
                 } else {
                     if (request.body.length != 32) {
@@ -305,7 +305,7 @@ public final class AirPlayServer {
                     response.body("application/octet-stream", pairing.pairSetup());
                 }
             } else if (method.equals("POST") && path.equals("/pair-verify")) {
-                if (isHapTlv(request.body)) {
+                if (isHapTlv(request)) {
                     response.body("application/octet-stream", hapPairing.handlePairVerify(request.body));
                 } else {
                     byte[] reply = pairing.pairVerify(request.body);
@@ -688,7 +688,12 @@ public final class AirPlayServer {
             }
         }
 
-        private boolean isHapTlv(byte[] body) {
+        private boolean isHapTlv(ControlMessage request) {
+            String contentType = request.header("Content-Type");
+            if (contentType != null && contentType.toLowerCase().contains("pairing+tlv8")) {
+                return true;
+            }
+            byte[] body = request.body;
             if (body.length == 0 || body.length == 32) {
                 return false;
             }
