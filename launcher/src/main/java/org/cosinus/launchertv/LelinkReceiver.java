@@ -291,18 +291,24 @@ public final class LelinkReceiver {
 				}
 				writeResponse(socket, 200, "text/parameters", new byte[0]);
 			} else if ("/scrub".equals(path)) {
-				if (request.query.containsKey("position")) {
-					callback.onSeek(parseSeconds(request.query.get("position")));
+				Map<String, String> values = request.query;
+				if (request.body.length > 0) {
+					values = textParameters(request.body);
 				}
-				if (request.query.containsKey("volume")) {
-					callback.onVolume(parseVolume(request.query.get("volume")));
+				if (values.containsKey("position")) {
+					callback.onSeek(parseSeconds(values.get("position")));
+				}
+				if (values.containsKey("volume")) {
+					callback.onVolume(parseVolume(values.get("volume")));
 				}
 				writeResponse(socket, 200, "text/parameters", "duration: 0\r\nposition: 0\r\n".getBytes(UTF8));
 			} else if ("/ping".equals(path) || "/info".equals(path)) {
 				writeResponse(socket, 200, "text/parameters", new byte[0]);
 			} else if ("/heartbat".equals(path) || "/feedback".equals(path)
-					|| "/lelink-feedback".equals(path) || "/reverse".equals(path)) {
+					|| "/lelink-feedback".equals(path)) {
 				writeResponse(socket, 200, "text/parameters", new byte[0]);
+			} else if ("/reverse".equals(path)) {
+				handleReverse(socket);
 			} else {
 				writeResponse(socket, 200, "text/parameters", new byte[0]);
 			}
@@ -315,6 +321,27 @@ public final class LelinkReceiver {
 			}
 		} finally {
 			close(socket);
+		}
+	}
+
+	private void handleReverse(Socket socket) throws IOException {
+		BufferedOutputStream output = new BufferedOutputStream(socket.getOutputStream());
+		String handshake = "HTTP/1.1 101 Switching Protocols\r\n"
+				+ "Upgrade: PTTH/1.0\r\nConnection: Upgrade\r\n\r\n";
+		output.write(handshake.getBytes(ASCII));
+		output.flush();
+		while (running && !socket.isClosed()) {
+			String event = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+					+ "<plist version=\"1.0\"><dict><key>state</key>"
+					+ "<string>ready</string></dict></plist>\n";
+			output.write(event.getBytes(UTF8));
+			output.flush();
+			try {
+				Thread.sleep(5000);
+			} catch (InterruptedException interrupted) {
+				Thread.currentThread().interrupt();
+				break;
+			}
 		}
 	}
 

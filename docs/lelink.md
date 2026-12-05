@@ -11,6 +11,7 @@ MTGA LauncherTV 现在内置 Lelink v1 接收层，代码位于
 - HTTP URL 推送：`/server-info`、`/play`、`/send_videoInfo`；
 - 能力探测兼容：`/lelink-player-info`、`/lelink-playinfo`、`/lelink-info`、`/playback-info`；
 - 播放控制：`/rate`、`/scrub`、`/stop`、`/app_stop_url`、`/close_cast`；
+- `/reverse` 长连接事件通道：101 升级后持续发送 ready 状态；`/scrub` 同时接受查询参数和正文参数；
 - Lelink v1 镜像：RTSP `GET`、`SETUP`、`RECORD`、`TEARDOWN` 和私有 128 字节帧头；
 - H.264 SPS/PPS 配置、Annex-B 帧和 API19 `MediaCodec` 解码；
 - 与现有 DLNA、AirPlay 1 共用后台服务，但端口和发现协议相互独立。
@@ -18,7 +19,7 @@ MTGA LauncherTV 现在内置 Lelink v1 接收层，代码位于
 ## 当前边界
 
 - 只声明 Lelink v1（`vv=0`）；Lelink v2 的 SRP6、Ed25519 和 ChaCha20 加密通道没有伪装成已完成；
-- 镜像音频、触控反控、H.265/HEVC 镜像和 `/reverse` 事件通道尚未接入；
+- 镜像音频、触控反控和 H.265/HEVC 镜像尚未接入；
 - URL 播放实际支持的编码、HLS 和 DRM 仍由电视 API19 `MediaPlayer` 决定。
 
 本功能和原有投屏服务一起随 `CastReceiverService` 开机启动并保持后台运行。
