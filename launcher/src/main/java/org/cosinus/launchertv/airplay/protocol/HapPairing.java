@@ -4,11 +4,11 @@ import org.bouncycastle.crypto.AsymmetricCipherKeyPair;
 import org.bouncycastle.crypto.agreement.X25519Agreement;
 import org.bouncycastle.crypto.agreement.srp.SRP6Server;
 import org.bouncycastle.crypto.agreement.srp.SRP6StandardGroups;
+import org.bouncycastle.crypto.agreement.srp.SRP6VerifierGenerator;
 import org.bouncycastle.crypto.digests.SHA512Digest;
-import org.bouncycastle.crypto.generators.SRP6VerifierGenerator;
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters;
-import org.bouncycastle.crypto.params.SRP6Group;
+import org.bouncycastle.crypto.params.SRP6GroupParameters;
 import org.bouncycastle.crypto.params.X25519KeyGenerationParameters;
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters;
 import org.bouncycastle.crypto.params.X25519PublicKeyParameters;
@@ -26,7 +26,7 @@ final class HapPairing {
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final String USERNAME = "Pair-Setup";
     private static final String PIN = "3939";
-    private static final SRP6Group GROUP = SRP6StandardGroups.rfc5054_3072;
+    private static final SRP6GroupParameters GROUP = SRP6StandardGroups.rfc5054_3072;
     private static final BigInteger N = GROUP.getN();
     private static final SecureRandom RANDOM = new SecureRandom();
     private static byte[] savedControllerIdentifier;
@@ -42,6 +42,7 @@ final class HapPairing {
     private byte[] srpKey;
     private X25519PrivateKeyParameters verifyPrivate;
     private byte[] verifyClientPublic;
+    private byte[] verifyServerPublic;
     private byte[] verifySharedSecret;
     private byte[] verifyKey;
     private byte[][] pendingSessionKeys;
@@ -65,7 +66,7 @@ final class HapPairing {
             if (state == 5) {
                 return pairSetupM6(values);
             }
-        } catch (RuntimeException error) {
+        } catch (Exception error) {
             ReceiverLog.w("HapPairing", "Pair-Setup failed", error);
         }
         return HapTlv8.withError(Math.max(1, state + 1), 2);
@@ -109,7 +110,7 @@ final class HapPairing {
         return HapTlv8.encode(response);
     }
 
-    private byte[] pairSetupM4(Map<Integer, byte[]> values) {
+    private byte[] pairSetupM4(Map<Integer, byte[]> values) throws Exception {
         if (srp == null || values.get(HapTlv8.PUBLIC_KEY) == null || values.get(HapTlv8.PROOF) == null) {
             return HapTlv8.withError(4, 2);
         }
@@ -167,6 +168,7 @@ final class HapPairing {
         verifyPrivate = (X25519PrivateKeyParameters) keyPair.getPrivate();
         X25519PublicKeyParameters publicKey = (X25519PublicKeyParameters) keyPair.getPublic();
         byte[] serverPublic = publicKey.getEncoded();
+        verifyServerPublic = serverPublic;
         verifySharedSecret = agreement(verifyPrivate, verifyClientPublic);
         verifyKey = HapCrypto.hkdf(verifySharedSecret, "Pair-Verify-Encrypt-Salt",
                 "Pair-Verify-Encrypt-Info", 32);
@@ -187,8 +189,17 @@ final class HapPairing {
                 || values.get(HapTlv8.ENCRYPTED_DATA) == null) {
             return HapTlv8.withError(4, 2);
         }
-        HapTlv8.decode(HapCrypto.chachaDecrypt(verifyKey, "PV-Msg03",
+        Map<Integer, byte[]> signed = HapTlv8.decode(HapCrypto.chachaDecrypt(verifyKey, "PV-Msg03",
                 values.get(HapTlv8.ENCRYPTED_DATA)));
+        byte[] clientIdentifier = signed.get(HapTlv8.IDENTIFIER);
+        byte[] clientSignature = signed.get(HapTlv8.SIGNATURE);
+        if (clientIdentifier == null || clientSignature == null || savedControllerIdentifier == null
+                || savedControllerPublicKey == null
+                || !MessageDigest.isEqual(clientIdentifier, savedControllerIdentifier)
+                || !verify(new Ed25519PublicKeyParameters(savedControllerPublicKey, 0),
+                HapCrypto.concatenate(verifyClientPublic, clientIdentifier, verifyServerPublic), clientSignature)) {
+            return HapTlv8.withError(4, 2);
+        }
         pendingSessionKeys = new byte[][]{
                 HapCrypto.hkdf(verifySharedSecret, "Control-Salt", "Control-Read-Encryption-Key", 32),
                 HapCrypto.hkdf(verifySharedSecret, "Control-Salt", "Control-Write-Encryption-Key", 32)
@@ -216,6 +227,13 @@ final class HapPairing {
         signer.init(true, identityPrivate);
         signer.update(message, 0, message.length);
         return signer.generateSignature();
+    }
+
+    private static boolean verify(Ed25519PublicKeyParameters key, byte[] message, byte[] signature) {
+        Ed25519Signer verifier = new Ed25519Signer();
+        verifier.init(false, key);
+        verifier.update(message, 0, message.length);
+        return verifier.verifySignature(signature);
     }
 
     private static int firstByte(byte[] value) {
