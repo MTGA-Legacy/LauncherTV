@@ -1178,7 +1178,7 @@ public final class AirPlayServer {
                     Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
                     Object value = body.get("flushUntilSeq");
                     if (value instanceof Number) {
-                        return ((Number) value).intValue() & 0xFFFFFF;
+                        return ((Number) value).intValue() & 0x7FFFFF;
                     }
                 } catch (RuntimeException error) {
                     ReceiverLog.d(TAG, "Ignoring malformed FLUSHBUFFERED body");
@@ -1195,7 +1195,7 @@ public final class AirPlayServer {
                         end++;
                     }
                     try {
-                        return Integer.parseInt(rtpInfo.substring(start, end)) & 0xFFFFFF;
+                        return Integer.parseInt(rtpInfo.substring(start, end)) & 0x7FFFFF;
                     } catch (NumberFormatException ignored) {
                         // Fall through to an unbounded flush.
                     }

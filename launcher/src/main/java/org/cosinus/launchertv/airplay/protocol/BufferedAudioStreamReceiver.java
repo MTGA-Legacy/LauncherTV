@@ -85,7 +85,7 @@ final class BufferedAudioStreamReceiver {
     }
 
     void flush(int sequence) {
-        discardThroughSequence = sequence;
+        discardThroughSequence = sequence & 0x7FFFFF;
         discardThroughTimestamp = -1;
         ReceiverLog.d(TAG, "Buffered audio flush through sequence " + sequence);
     }
@@ -143,8 +143,8 @@ final class BufferedAudioStreamReceiver {
             // part of the sequence number.
             int sequence = ((packet[1] & 0x7f) << 16) | ((packet[2] & 0xff) << 8)
                     | (packet[3] & 0xff);
-            int distance = (sequence - discardThroughSequence) & 0xFFFFFF;
-            if (distance == 0 || distance > 0x800000) {
+            int distance = (sequence - discardThroughSequence) & 0x7FFFFF;
+            if (distance == 0 || distance > 0x400000) {
                 return;
             }
             discardThroughSequence = -1;
