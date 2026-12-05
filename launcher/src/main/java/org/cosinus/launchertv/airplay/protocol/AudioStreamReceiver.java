@@ -105,10 +105,22 @@ final class AudioStreamReceiver {
 
     /** Discards queued packets; the next packet received restarts the sequence. */
     synchronized void flush() {
+        flush(-1);
+    }
+
+    /** Discards queued packets and, when supplied, starts at the sender's FLUSH sequence. */
+    synchronized void flush(int firstSequence) {
         for (int i = 0; i < SLOT_COUNT; i++) {
             slots[i] = null;
         }
-        initialized = false;
+        if (firstSequence >= 0) {
+            initialized = true;
+            nextSequence = firstSequence & 0xFFFF;
+            highestSequence = (nextSequence - 1) & 0xFFFF;
+            resendSequence = nextSequence;
+        } else {
+            initialized = false;
+        }
     }
 
     private void receive(DatagramSocket socket, boolean control) {

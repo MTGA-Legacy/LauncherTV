@@ -488,9 +488,14 @@ public final class AirPlayServer {
             } else if (method.equals("SET_PARAMETER")) {
                 setParameter(request);
             } else if (method.equals("FLUSH")) {
+                int firstSequence = flushSequence(request.header("RTP-Info"));
                 synchronized (this) {
                     if (audioReceiver != null) {
-                        audioReceiver.flush();
+                        if (firstSequence >= 0) {
+                            audioReceiver.flush(firstSequence);
+                        } else {
+                            audioReceiver.flush();
+                        }
                     }
                     if (bufferedAudioReceiver != null) {
                         bufferedAudioReceiver.flush();
@@ -1154,6 +1159,24 @@ public final class AirPlayServer {
                         return Integer.parseInt(rtpInfo.substring(start, end)) & 0xFFFFFF;
                     } catch (NumberFormatException ignored) {
                         // Fall through to an unbounded flush.
+                    }
+                }
+            }
+            return -1;
+        }
+
+        private int flushSequence(String rtpInfo) {
+            if (rtpInfo == null) {
+                return -1;
+            }
+            for (String field : rtpInfo.split("[;,]")) {
+                int equals = field.indexOf('=');
+                if (equals > 0 && "seq".equalsIgnoreCase(field.substring(0, equals).trim())) {
+                    try {
+                        return Integer.parseInt(field.substring(equals + 1).trim()) & 0xFFFF;
+                    } catch (NumberFormatException error) {
+                        ReceiverLog.w(TAG, "Ignoring malformed FLUSH RTP-Info sequence", error);
+                        return -1;
                     }
                 }
             }
