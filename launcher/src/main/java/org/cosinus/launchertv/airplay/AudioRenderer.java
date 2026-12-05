@@ -23,7 +23,7 @@ import org.cosinus.launchertv.airplay.protocol.ReceiverLog;
 final class AudioRenderer {
 
     private static final String TAG = "AudioRenderer";
-    private static final int SAMPLE_RATE = 44100;
+    private static final int DEFAULT_SAMPLE_RATE = 44100;
     private static final int CHANNELS = 2;
     private static final int COMPRESSION_PCM = 1;
     private static final int COMPRESSION_ALAC = 2;
@@ -39,6 +39,7 @@ final class AudioRenderer {
 
     private int compressionType;
     private int samplesPerFrame;
+    private int sampleRate;
     private int queueLimit;
     private boolean lowLatency;
 
@@ -61,12 +62,13 @@ final class AudioRenderer {
     private long chunksSkipped;
     private int peakLevel;
 
-    synchronized void start(int compressionType, int samplesPerFrame, boolean screenAudio) {
+    synchronized void start(int compressionType, int samplesPerFrame, int sampleRate, boolean screenAudio) {
         stop();
         this.compressionType = compressionType;
         this.samplesPerFrame = samplesPerFrame;
+        this.sampleRate = sampleRate > 0 ? sampleRate : DEFAULT_SAMPLE_RATE;
         // About 150 ms of backlog for mirroring audio; several seconds for music, which arrives early.
-        int frameMilliseconds = Math.max(1, (samplesPerFrame > 0 ? samplesPerFrame : 352) * 1000 / SAMPLE_RATE);
+        int frameMilliseconds = Math.max(1, (samplesPerFrame > 0 ? samplesPerFrame : 352) * 1000 / this.sampleRate);
         lowLatency = screenAudio;
         queueLimit = screenAudio ? Math.max(4, 150 / frameMilliseconds) : Math.max(64, 4000 / frameMilliseconds);
         queue.clear();
@@ -87,6 +89,7 @@ final class AudioRenderer {
         thread.setPriority(Thread.MAX_PRIORITY);
         thread.start();
         ReceiverLog.i(TAG, "Audio start: ct=" + compressionType + " spf=" + samplesPerFrame
+                + " sr=" + this.sampleRate
                 + " screenAudio=" + screenAudio + " queueLimit=" + queueLimit);
     }
 
@@ -166,12 +169,12 @@ final class AudioRenderer {
     }
 
     private void openOutput() {
-        int minimum = AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_STEREO,
+        int minimum = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT);
         int size = Math.max(minimum * 3 / 2, 8192);
         size -= size % 4;
         trackBufferFrames = size / (2 * CHANNELS);
-        track = new AudioTrack(AudioManager.STREAM_MUSIC, SAMPLE_RATE, AudioFormat.CHANNEL_OUT_STEREO,
+        track = new AudioTrack(AudioManager.STREAM_MUSIC, sampleRate, AudioFormat.CHANNEL_OUT_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT, size, AudioTrack.MODE_STREAM);
         track.play();
         ReceiverLog.i(TAG, "AudioTrack buffer " + size + " bytes (minimum " + minimum + ")");
@@ -200,7 +203,7 @@ final class AudioRenderer {
     }
 
     private void openAacDecoder(byte[] audioSpecificConfig, int profile) throws Exception {
-        MediaFormat format = MediaFormat.createAudioFormat("audio/mp4a-latm", SAMPLE_RATE, CHANNELS);
+        MediaFormat format = MediaFormat.createAudioFormat("audio/mp4a-latm", sampleRate, CHANNELS);
         format.setByteBuffer("csd-0", ByteBuffer.wrap(audioSpecificConfig));
         format.setInteger(MediaFormat.KEY_AAC_PROFILE, profile);
         format.setInteger(MediaFormat.KEY_IS_ADTS, 0);
@@ -273,7 +276,6 @@ final class AudioRenderer {
     }
 
     /** Extra backlog allowed beyond the AudioTrack buffer before mirroring audio is trimmed. */
-    private static final int BACKLOG_ALLOWANCE_FRAMES = SAMPLE_RATE / 20;
     private int trackBufferFrames;
 
     /** Returns false when the chunk should be skipped to bring mirroring audio back in step. */
@@ -286,7 +288,7 @@ final class AudioRenderer {
         if (statisticsStart == 0) {
             statisticsStart = now;
         } else if (now - statisticsStart > 5000000000L) {
-            ReceiverLog.i(TAG, "Audio output backlog average " + (backlogSum / backlogSamples * 1000 / SAMPLE_RATE)
+            ReceiverLog.i(TAG, "Audio output backlog average " + (backlogSum / backlogSamples * 1000 / sampleRate)
                     + " ms, queue " + queue.size() + ", chunks skipped " + chunksSkipped
                     + ", peak level " + (peakLevel * 100 / 32768) + "%, volume " + volume
                     + ", decode errors " + decodeErrors);
@@ -297,7 +299,7 @@ final class AudioRenderer {
         }
         // AudioTrack only starts once its buffer is full, so trimming waits until the head moves,
         // and the limit sits above the buffer size.
-        if (lowLatency && played > 0 && backlog > trackBufferFrames + BACKLOG_ALLOWANCE_FRAMES) {
+        if (lowLatency && played > 0 && backlog > trackBufferFrames + sampleRate / 20) {
             chunksSkipped++;
             return false;
         }

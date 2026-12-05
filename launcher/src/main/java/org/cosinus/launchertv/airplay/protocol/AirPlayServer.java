@@ -795,9 +795,14 @@ public final class AirPlayServer {
                     } else if (type == 96 || type == 103) {
                         int compressionType = (int) longValue(stream.get("ct"));
                         int samplesPerFrame = (int) longValue(stream.get("spf"));
+                        int sampleRate = (int) longValue(stream.get("sr"));
+                        if (sampleRate <= 0) {
+                            sampleRate = 44100;
+                        }
                         boolean usingScreen = Boolean.TRUE.equals(stream.get("usingScreen"));
                         int clientControlPort = (int) longValue(stream.get("controlPort"));
                         ReceiverLog.i(TAG, "Audio stream ct=" + compressionType + " spf=" + samplesPerFrame
+                                + " sr=" + sampleRate
                                 + " audioFormat=0x" + Long.toHexString(longValue(stream.get("audioFormat")))
                                 + " usingScreen=" + usingScreen + " isMedia=" + stream.get("isMedia"));
                         // Mirroring audio wants low latency; music tolerates a deeper reorder window.
@@ -820,7 +825,8 @@ public final class AirPlayServer {
                             }
                             decryptor = new MediaKeys.AudioDecryptor(sessionKey, audioInitializationVector);
                         }
-                        listener.onAudioStarted(compressionType, samplesPerFrame, usingScreen || compressionType == 8);
+                        listener.onAudioStarted(compressionType, samplesPerFrame, sampleRate,
+                                usingScreen || compressionType == 8);
                         synchronized (this) {
                             if (audioReceiver != null) audioReceiver.stop();
                             if (bufferedAudioReceiver != null) bufferedAudioReceiver.stop();

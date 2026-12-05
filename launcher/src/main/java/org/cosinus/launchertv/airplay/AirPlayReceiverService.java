@@ -510,9 +510,9 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
     }
 
     @Override
-    public void onAudioStarted(int compressionType, int samplesPerFrame, boolean screenAudio) {
+    public void onAudioStarted(int compressionType, int samplesPerFrame, int sampleRate, boolean screenAudio) {
         audioPlaying = true;
-        audioRenderer.start(compressionType, samplesPerFrame, screenAudio);
+        audioRenderer.start(compressionType, samplesPerFrame, sampleRate, screenAudio);
         updateActivityStatus();
     }
 

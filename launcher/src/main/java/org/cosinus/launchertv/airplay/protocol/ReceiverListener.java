@@ -24,9 +24,10 @@ public interface ReceiverListener {
      *
      * @param compressionType AirPlay "ct": 1 PCM, 2 ALAC, 3/4 AAC-LC, 8 AAC-ELD
      * @param samplesPerFrame AirPlay "spf"
+     * @param sampleRate      AirPlay "sr", in samples per second
      * @param screenAudio     true when the audio accompanies screen mirroring
      */
-    void onAudioStarted(int compressionType, int samplesPerFrame, boolean screenAudio);
+    void onAudioStarted(int compressionType, int samplesPerFrame, int sampleRate, boolean screenAudio);
 
     /** One decrypted audio frame, in sequence order. The array is owned by the callee. */
     void onAudioFrame(byte[] frame, long rtpTimestamp);
