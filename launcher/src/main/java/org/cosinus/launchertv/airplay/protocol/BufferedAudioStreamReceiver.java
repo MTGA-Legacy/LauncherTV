@@ -1,0 +1,158 @@
+package org.cosinus.launchertv.airplay.protocol;
+
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.net.DatagramSocket;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+
+/** Receives AirPlay 2 buffered (type 103) audio packets over a framed TCP stream. */
+final class BufferedAudioStreamReceiver {
+
+    private static final String TAG = "BufferedAudio";
+    private static final int MAXIMUM_PACKET = 128 * 1024;
+
+    private final MediaKeys.AudioDecryptor decryptor;
+    private final ReceiverListener listener;
+    private final ServerSocket dataServer;
+    private final DatagramSocket controlSocket;
+    private Thread thread;
+    private volatile boolean running;
+    private volatile Socket dataSocket;
+    private long packetsReceived;
+
+    BufferedAudioStreamReceiver(MediaKeys.AudioDecryptor decryptor, ReceiverListener listener) throws IOException {
+        this.decryptor = decryptor;
+        this.listener = listener;
+        dataServer = new ServerSocket();
+        dataServer.setReuseAddress(true);
+        dataServer.bind(new InetSocketAddress(0));
+        controlSocket = new DatagramSocket(new InetSocketAddress(0));
+        controlSocket.setSoTimeout(1000);
+    }
+
+    int dataPort() {
+        return dataServer.getLocalPort();
+    }
+
+    int controlPort() {
+        return controlSocket.getLocalPort();
+    }
+
+    long streamId() {
+        return System.currentTimeMillis() & 0xffffffffL;
+    }
+
+    void start() {
+        running = true;
+        thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                receive();
+            }
+        }, "AirPlayBufferedAudio");
+        thread.start();
+    }
+
+    void stop() {
+        running = false;
+        try {
+            dataServer.close();
+        } catch (IOException ignored) {
+        }
+        controlSocket.close();
+        Socket socket = dataSocket;
+        if (socket != null) {
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+            }
+        }
+        if (thread != null) {
+            thread.interrupt();
+            thread = null;
+        }
+    }
+
+    /** Buffered streams are sender paced; clearing is done by tearing down and setting up again. */
+    void flush() {
+        ReceiverLog.d(TAG, "Buffered audio flush requested");
+    }
+
+    private void receive() {
+        try {
+            Socket socket = dataServer.accept();
+            dataSocket = socket;
+            DataInputStream input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+            while (running) {
+                int low;
+                try {
+                    low = input.readUnsignedByte();
+                } catch (EOFException end) {
+                    break;
+                }
+                int high = input.readUnsignedByte();
+                int framedLength = (low << 8) | high;
+                int packetLength = framedLength - 2;
+                if (packetLength < 12 || packetLength > MAXIMUM_PACKET) {
+                    throw new IOException("Invalid buffered RTP frame length " + framedLength);
+                }
+                byte[] packet = new byte[packetLength];
+                input.readFully(packet);
+                deliver(packet);
+            }
+        } catch (IOException error) {
+            if (running) {
+                ReceiverLog.w(TAG, "Buffered audio receive failed", error);
+            }
+        } finally {
+            Socket socket = dataSocket;
+            dataSocket = null;
+            if (socket != null) {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    private void deliver(byte[] packet) {
+        int payloadLength = packet.length - 12;
+        byte[] tag = null;
+        byte[] nonce = null;
+        byte[] aad = null;
+        if (decryptor.isChaCha()) {
+            if (payloadLength < 24) {
+                return;
+            }
+            payloadLength -= 24;
+            tag = new byte[16];
+            nonce = new byte[8];
+            aad = new byte[8];
+            System.arraycopy(packet, 4, aad, 0, aad.length);
+            System.arraycopy(packet, 12 + payloadLength, tag, 0, tag.length);
+            System.arraycopy(packet, 12 + payloadLength + tag.length, nonce, 0, nonce.length);
+        }
+        byte[] payload = new byte[payloadLength];
+        System.arraycopy(packet, 12, payload, 0, payload.length);
+        try {
+            decryptor.decrypt(payload, 0, payload.length, tag, nonce, aad);
+            if (payload.length == 4 && payload[0] == 0 && payload[1] == 0x68
+                    && payload[2] == 0x34 && payload[3] == 0) {
+                return;
+            }
+            long timestamp = ((packet[4] & 0xffL) << 24) | ((packet[5] & 0xffL) << 16)
+                    | ((packet[6] & 0xffL) << 8) | (packet[7] & 0xffL);
+            packetsReceived++;
+            listener.onAudioFrame(payload, timestamp);
+        } catch (Exception error) {
+            if (packetsReceived < 5 || packetsReceived % 100 == 0) {
+                ReceiverLog.w(TAG, "Buffered audio decryption failed", error);
+            }
+        }
+    }
+}

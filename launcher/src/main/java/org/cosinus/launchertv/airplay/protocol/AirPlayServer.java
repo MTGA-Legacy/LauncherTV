@@ -261,6 +261,7 @@ public final class AirPlayServer {
         TimingClient timingClient;
         MirrorStreamReceiver mirrorReceiver;
         AudioStreamReceiver audioReceiver;
+        BufferedAudioStreamReceiver bufferedAudioReceiver;
         boolean announcedClient;
         boolean recorded;
         volatile boolean closed;
@@ -347,6 +348,12 @@ public final class AirPlayServer {
                 listener.onAudioStopped();
                 any = true;
             }
+            if (bufferedAudioReceiver != null) {
+                bufferedAudioReceiver.stop();
+                bufferedAudioReceiver = null;
+                listener.onAudioStopped();
+                any = true;
+            }
             if (timingClient != null) {
                 timingClient.stop();
                 timingClient = null;
@@ -417,6 +424,9 @@ public final class AirPlayServer {
                 synchronized (this) {
                     if (audioReceiver != null) {
                         audioReceiver.flush();
+                    }
+                    if (bufferedAudioReceiver != null) {
+                        bufferedAudioReceiver.flush();
                     }
                 }
                 listener.onAudioFlush();
@@ -658,6 +668,24 @@ public final class AirPlayServer {
                 }
             }
 
+            if (!(body.get("streams") instanceof List)
+                    && !(body.get("ekey") instanceof byte[] && body.get("eiv") instanceof byte[])) {
+                claimStreaming(this);
+                stopStreams();
+                String clientName = stringValue(body.get("name"), "AirPlay client");
+                String clientModel = stringValue(body.get("model"), "");
+                int clientTimingPort = (int) longValue(body.get("timingPort"));
+                if (clientTimingPort > 0 && timingClient == null) {
+                    timingClient = new TimingClient(socket.getInetAddress(), clientTimingPort);
+                    timingClient.start();
+                    reply.put("timingPort", (long) timingClient.localPort());
+                }
+                if (!announcedClient) {
+                    announcedClient = true;
+                    listener.onClientConnected(clientName, clientModel);
+                }
+            }
+
             Object streams = body.get("streams");
             if (!(streams instanceof List)) {
                 // Native AirPlay 2 sends a session SETUP before the stream SETUP.
@@ -693,7 +721,7 @@ public final class AirPlayServer {
                         replyStream.put("type", 110L);
                         listener.onMirroringStarted();
                         ReceiverLog.i(TAG, "Mirroring stream on port " + replyStream.get("dataPort"));
-                    } else if (type == 96) {
+                    } else if (type == 96 || type == 103) {
                         int compressionType = (int) longValue(stream.get("ct"));
                         int samplesPerFrame = (int) longValue(stream.get("spf"));
                         boolean usingScreen = Boolean.TRUE.equals(stream.get("usingScreen"));
@@ -724,14 +752,24 @@ public final class AirPlayServer {
                         listener.onAudioStarted(compressionType, samplesPerFrame, usingScreen || compressionType == 8);
                         synchronized (this) {
                             if (audioReceiver != null) audioReceiver.stop();
-                            audioReceiver = new AudioStreamReceiver(decryptor, listener, socket.getInetAddress(),
-                                    clientControlPort, reorderWindow);
-                            activateAudioReceiver(audioReceiver);
-                            audioReceiver.start();
-                            replyStream.put("dataPort", (long) audioReceiver.dataPort());
-                            replyStream.put("controlPort", (long) audioReceiver.controlPort());
+                            if (bufferedAudioReceiver != null) bufferedAudioReceiver.stop();
+                            if (type == 103) {
+                                bufferedAudioReceiver = new BufferedAudioStreamReceiver(decryptor, listener);
+                                bufferedAudioReceiver.start();
+                                replyStream.put("dataPort", (long) bufferedAudioReceiver.dataPort());
+                                replyStream.put("controlPort", (long) bufferedAudioReceiver.controlPort());
+                                replyStream.put("streamID", bufferedAudioReceiver.streamId());
+                                replyStream.put("audioBufferSize", longValue(stream.get("audioBufferSize")));
+                            } else {
+                                audioReceiver = new AudioStreamReceiver(decryptor, listener, socket.getInetAddress(),
+                                        clientControlPort, reorderWindow);
+                                activateAudioReceiver(audioReceiver);
+                                audioReceiver.start();
+                                replyStream.put("dataPort", (long) audioReceiver.dataPort());
+                                replyStream.put("controlPort", (long) audioReceiver.controlPort());
+                            }
                         }
-                        replyStream.put("type", 96L);
+                        replyStream.put("type", type);
                     } else {
                         ReceiverLog.w(TAG, "SETUP for unknown stream type " + type);
                         continue;
@@ -769,7 +807,7 @@ public final class AirPlayServer {
                 for (Object item : (List<?>) streams) {
                     if (item instanceof Map) {
                         long type = longValue(((Map<?, ?>) item).get("type"));
-                        teardownAudio |= type == 96;
+                        teardownAudio |= type == 96 || type == 103;
                         teardownVideo |= type == 110;
                     }
                 }
@@ -783,12 +821,18 @@ public final class AirPlayServer {
                     audioReceiver = null;
                     listener.onAudioStopped();
                 }
+                if (teardownAudio && bufferedAudioReceiver != null) {
+                    bufferedAudioReceiver.stop();
+                    bufferedAudioReceiver = null;
+                    listener.onAudioStopped();
+                }
                 if (teardownVideo && mirrorReceiver != null) {
                     mirrorReceiver.stop();
                     mirrorReceiver = null;
                     listener.onMirroringStopped();
                 }
-                if (audioReceiver == null && mirrorReceiver == null && timingClient != null) {
+                if (audioReceiver == null && bufferedAudioReceiver == null && mirrorReceiver == null
+                        && timingClient != null) {
                     timingClient.stop();
                     timingClient = null;
                 }
