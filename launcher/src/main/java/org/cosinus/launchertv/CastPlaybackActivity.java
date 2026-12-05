@@ -19,6 +19,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
+import android.view.SurfaceHolder;
 import android.view.WindowManager;
 import android.widget.VideoView;
 
@@ -37,6 +38,7 @@ public class CastPlaybackActivity extends Activity {
 	private double startPosition;
 	private boolean relativeStartPosition;
 	private MediaPlayer preparedPlayer;
+	private boolean usingHeaderPlayer;
 	private int playbackVolume = 100;
 	private long genericStartPositionSeconds;
 	private Map<String, String> currentHeaders = Collections.emptyMap();
@@ -68,32 +70,19 @@ public class CastPlaybackActivity extends Activity {
 		videoView.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
 			@Override
 			public void onPrepared(MediaPlayer mediaPlayer) {
-				preparedPlayer = mediaPlayer;
-				preparedPlayer.setVolume(playbackVolume / 100.0f, playbackVolume / 100.0f);
-				if ((airPlayMode && startPosition > 0) || genericStartPositionSeconds > 0) {
-					long positionMs = genericStartPositionSeconds > 0 ? genericStartPositionSeconds * 1000L
-							: relativeStartPosition
-							? (long) (videoView.getDuration() * startPosition)
-							: (long) (startPosition * 1000.0);
-					videoView.seekTo((int) Math.max(0, positionMs));
-				}
-				videoView.start();
-				sendPlayerState("PLAYING");
+				handlePrepared(mediaPlayer);
 			}
 		});
 		videoView.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
 			@Override
 			public void onCompletion(MediaPlayer mediaPlayer) {
-				sendPlayerState("STOPPED", true);
-				finish();
+				handleCompletion(mediaPlayer);
 			}
 		});
 		videoView.setOnErrorListener(new MediaPlayer.OnErrorListener() {
 			@Override
 			public boolean onError(MediaPlayer mediaPlayer, int what, int extra) {
-				sendPlayerState("STOPPED");
-				finish();
-				return true;
+				return handleError(mediaPlayer, what, extra);
 			}
 		});
 		IntentFilter commandFilter = new IntentFilter(CastReceiverService.ACTION_CAST_COMMAND);
@@ -122,6 +111,7 @@ public class CastPlaybackActivity extends Activity {
 		if (videoView != null) {
 			videoView.stopPlayback();
 		}
+		releaseHeaderPlayer();
 		preparedPlayer = null;
 		super.onDestroy();
 	}
@@ -136,7 +126,7 @@ public class CastPlaybackActivity extends Activity {
 	public boolean onKeyDown(int keyCode, KeyEvent event) {
 		if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_ENTER
 				|| keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
-			handleCommand(videoView.isPlaying() ? CastReceiverService.COMMAND_PAUSE
+			handleCommand(isPlaying() ? CastReceiverService.COMMAND_PAUSE
 					: CastReceiverService.COMMAND_PLAY, 0, playbackVolume);
 			return true;
 		}
@@ -183,8 +173,10 @@ public class CastPlaybackActivity extends Activity {
 		if (sourceChanged) {
 			currentUrl = url;
 			if (!currentHeaders.isEmpty()) {
-				videoView.setVideoURI(Uri.parse(url), currentHeaders);
+				openWithHeaders(Uri.parse(url), currentHeaders);
 			} else {
+				releaseHeaderPlayer();
+				usingHeaderPlayer = false;
 				videoView.setVideoURI(Uri.parse(url));
 			}
 		}
@@ -192,22 +184,22 @@ public class CastPlaybackActivity extends Activity {
 
 	private void handleCommand(String command, long seekSeconds, int requestedVolume) {
 		if (CastReceiverService.COMMAND_PLAY.equals(command)) {
-			if (!videoView.isPlaying()) {
-				videoView.start();
+			if (!isPlaying()) {
+				startPlayback();
 			}
 			sendPlayerState("PLAYING");
 		} else if (CastReceiverService.COMMAND_PAUSE.equals(command)) {
-			if (videoView.isPlaying()) {
-				videoView.pause();
+			if (isPlaying()) {
+				pausePlayback();
 			}
 			sendPlayerState("PAUSED");
 		} else if (CastReceiverService.COMMAND_STOP.equals(command)) {
-			videoView.stopPlayback();
+			stopPlayback();
 			sendPlayerState("STOPPED");
 			finish();
 		} else if (CastReceiverService.COMMAND_SEEK.equals(command)) {
-			videoView.seekTo((int) Math.max(0, seekSeconds * 1000));
-			sendPlayerState(videoView.isPlaying() ? "PLAYING" : "PAUSED");
+			seekTo((int) Math.max(0, seekSeconds * 1000));
+			sendPlayerState(isPlaying() ? "PLAYING" : "PAUSED");
 		} else if (CastReceiverService.COMMAND_VOLUME.equals(command)) {
 			setPlaybackVolume(requestedVolume);
 		}
@@ -222,9 +214,127 @@ public class CastPlaybackActivity extends Activity {
 	}
 
 	private void seekBy(int seconds) {
-		int target = Math.max(0, videoView.getCurrentPosition() + seconds * 1000);
-		videoView.seekTo(target);
-		sendPlayerState(videoView.isPlaying() ? "PLAYING" : "PAUSED");
+		int target = Math.max(0, getCurrentPosition() + seconds * 1000);
+		seekTo(target);
+		sendPlayerState(isPlaying() ? "PLAYING" : "PAUSED");
+	}
+
+	private void handlePrepared(MediaPlayer mediaPlayer) {
+		preparedPlayer = mediaPlayer;
+		preparedPlayer.setVolume(playbackVolume / 100.0f, playbackVolume / 100.0f);
+		if ((airPlayMode && startPosition > 0) || genericStartPositionSeconds > 0) {
+			long positionMs = genericStartPositionSeconds > 0 ? genericStartPositionSeconds * 1000L
+					: relativeStartPosition
+					? (long) (mediaPlayer.getDuration() * startPosition)
+					: (long) (startPosition * 1000.0);
+			mediaPlayer.seekTo((int) Math.max(0, positionMs));
+		}
+		mediaPlayer.start();
+		sendPlayerState("PLAYING");
+	}
+
+	private void handleCompletion(MediaPlayer mediaPlayer) {
+		sendPlayerState("STOPPED", true);
+		finish();
+	}
+
+	private boolean handleError(MediaPlayer mediaPlayer, int what, int extra) {
+		sendPlayerState("STOPPED");
+		finish();
+		return true;
+	}
+
+	private void openWithHeaders(Uri uri, Map<String, String> headers) {
+		releaseHeaderPlayer();
+		videoView.stopPlayback();
+		usingHeaderPlayer = true;
+		MediaPlayer player = new MediaPlayer();
+		preparedPlayer = player;
+		player.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+			@Override
+			public void onPrepared(MediaPlayer mediaPlayer) {
+				handlePrepared(mediaPlayer);
+			}
+		});
+		player.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+			@Override
+			public void onCompletion(MediaPlayer mediaPlayer) {
+				handleCompletion(mediaPlayer);
+			}
+		});
+		player.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+			@Override
+			public boolean onError(MediaPlayer mediaPlayer, int what, int extra) {
+				return handleError(mediaPlayer, what, extra);
+			}
+		});
+		try {
+			player.setDataSource(this, uri, headers);
+			player.setDisplay((SurfaceHolder) videoView.getHolder());
+			player.prepareAsync();
+		} catch (Exception error) {
+			player.release();
+			preparedPlayer = null;
+			handleError(player, 0, 0);
+		}
+	}
+
+	private void releaseHeaderPlayer() {
+		if (!usingHeaderPlayer || preparedPlayer == null) {
+			return;
+		}
+		try {
+			preparedPlayer.stop();
+		} catch (Exception ignored) {
+			// Player may still be preparing.
+		}
+		preparedPlayer.release();
+		preparedPlayer = null;
+		usingHeaderPlayer = false;
+	}
+
+	private boolean isPlaying() {
+		return usingHeaderPlayer ? preparedPlayer != null && preparedPlayer.isPlaying() : videoView.isPlaying();
+	}
+
+	private void startPlayback() {
+		if (usingHeaderPlayer && preparedPlayer != null) {
+			preparedPlayer.start();
+		} else {
+			videoView.start();
+		}
+	}
+
+	private void pausePlayback() {
+		if (usingHeaderPlayer && preparedPlayer != null) {
+			preparedPlayer.pause();
+		} else {
+			videoView.pause();
+		}
+	}
+
+	private void stopPlayback() {
+		if (usingHeaderPlayer) {
+			releaseHeaderPlayer();
+		}
+		videoView.stopPlayback();
+	}
+
+	private void seekTo(int positionMs) {
+		if (usingHeaderPlayer && preparedPlayer != null) {
+			preparedPlayer.seekTo(positionMs);
+		} else {
+			videoView.seekTo(positionMs);
+		}
+	}
+
+	private int getCurrentPosition() {
+		return usingHeaderPlayer && preparedPlayer != null ? preparedPlayer.getCurrentPosition()
+				: videoView.getCurrentPosition();
+	}
+
+	private int getDuration() {
+		return usingHeaderPlayer && preparedPlayer != null ? preparedPlayer.getDuration() : videoView.getDuration();
 	}
 
 	private void sendPlayerState(String state) {
@@ -244,9 +354,9 @@ public class CastPlaybackActivity extends Activity {
 				.putExtra(CastReceiverService.EXTRA_STATE, state)
 				.putExtra(CastReceiverService.EXTRA_COMPLETED, completed)
 				.putExtra(CastReceiverService.EXTRA_POSITION_MS,
-						videoView == null ? 0 : videoView.getCurrentPosition())
+						videoView == null ? 0 : getCurrentPosition())
 				.putExtra(CastReceiverService.EXTRA_DURATION_MS,
-						videoView == null ? 0 : videoView.getDuration());
+						videoView == null ? 0 : getDuration());
 		startService(intent);
 	}
 }
