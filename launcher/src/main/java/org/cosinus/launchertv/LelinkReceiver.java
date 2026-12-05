@@ -484,11 +484,11 @@ public final class LelinkReceiver {
 				String extra = "CSeq: " + request.headers.get("cseq") + "\r\nSession: " + deviceId + "\r\n";
 				if ("SETUP".equals(request.method)) {
 					if (request.path.toLowerCase(Locale.US).contains("/audio")) {
-						if (!mirrorAudioSupported) {
+						int audioPort = startMirrorAudio(socket.getInetAddress());
+						if (audioPort < 0) {
 							writeRtspResponse(socket, 415, "text/plain", new byte[0], extra);
 							continue;
 						}
-						int audioPort = startMirrorAudio(socket.getInetAddress());
 						String transport = value(request.headers, "transport");
 						if (transport == null || transport.length() == 0) {
 							transport = "RTP/AVP/UDP;unicast;mode=screen";
@@ -502,6 +502,7 @@ public final class LelinkReceiver {
 					}
 				}
 				if ("ANNOUNCE".equals(request.method)) {
+					mirrorAudioSupported = false;
 					stopMirrorAudio();
 					mirrorAudioSupported = supportsMirrorAudio(request.body);
 					Log.i(TAG, "Lelink mirror audio " + (mirrorAudioSupported ? "AAC-ELD/44100" : "unsupported SDP"));
@@ -584,12 +585,14 @@ public final class LelinkReceiver {
 	}
 
 	private int startMirrorAudio(InetAddress clientAddress) throws IOException {
-		LelinkAudioReceiver receiver;
 		synchronized (this) {
+			if (!mirrorAudioSupported) {
+				return -1;
+			}
 			if (mirrorAudioReceiver != null) {
 				return mirrorAudioReceiver.localPort();
 			}
-			receiver = new LelinkAudioReceiver(clientAddress,
+			LelinkAudioReceiver receiver = new LelinkAudioReceiver(clientAddress,
 				new LelinkAudioReceiver.Callback() {
 					@Override
 					public void onAudioStarted() {
@@ -607,9 +610,9 @@ public final class LelinkReceiver {
 					}
 				});
 			mirrorAudioReceiver = receiver;
+			receiver.start();
+			return receiver.localPort();
 		}
-		receiver.start();
-		return receiver.localPort();
 	}
 
 	private void stopMirrorAudio() {
