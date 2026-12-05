@@ -567,6 +567,11 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
     }
 
     @Override
+    public void onAudioSyncAnchor(long rtpTimestamp, long localMonotonicNanos) {
+        audioRenderer.updateRateAnchor(rtpTimestamp, localMonotonicNanos);
+    }
+
+    @Override
     public void onVolume(float decibels) {
         ReceiverLog.i(TAG, "Volume " + decibels + " dB");
         audioRenderer.setVolume(decibels);

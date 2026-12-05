@@ -37,8 +37,10 @@ final class PtpClockMapper {
                 || seconds < 0 || seconds > Long.MAX_VALUE / NANOS_PER_SECOND) {
             return null;
         }
-        long fractionNanos = (long) ((fraction >>> 11)
-                * (NANOS_PER_SECOND / 9007199254740992.0));
+        // AirPlay carries the fractional seconds as an unsigned 32.32 value.
+        // The product stays below Long.MAX_VALUE (2^32 * 1e9), so keep the
+        // conversion integer-only on API 19 and avoid losing the low bits.
+        long fractionNanos = (fraction * NANOS_PER_SECOND) >>> 32;
         long networkNanos = seconds * NANOS_PER_SECOND;
         if (networkNanos > Long.MAX_VALUE - fractionNanos) {
             return null;

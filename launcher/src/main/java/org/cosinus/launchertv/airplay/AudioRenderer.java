@@ -149,6 +149,14 @@ final class AudioRenderer {
         paused = false;
     }
 
+    /** Refines an active stream's clock mapping without discarding queued audio. */
+    void updateRateAnchor(long rtpTimestamp, long localMonotonicNanos) {
+        if (!running || paused) {
+            return;
+        }
+        timelineAnchor = new PlaybackAnchor(rtpTimestamp & 0xFFFFFFFFL, localMonotonicNanos);
+    }
+
     /** AirPlay volume: 0 dB is full, -30 dB the lowest step, -144 dB mute. */
     void setVolume(float decibels) {
         if (decibels <= -144f) {

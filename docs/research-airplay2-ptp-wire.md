@@ -19,16 +19,18 @@
 | 后续响应头 | 每个 HTTP/RTSP 响应统一添加 | 发送端可从初始 `/info` 和后续 `/feedback` 响应读取时钟校准值 |
 | `timingPeerInfo.ClockID` | 已返回 | 生成稳定本地 ID |
 | `timingPeerInfo.ClockPorts` | 当前未返回 | 字段是 `{peer ID: PTP port number}`；公开实现将它解释为本设备面向该 peer 使用的 PTP 逻辑端口号，示例值有 `32787`。它不是 UDP 319/320。当前接收端没有可通告的 gPTP PortIdentity，因此继续省略，不伪造端口值 |
-| RTCP `0xD7` | `AudioStreamReceiver` 校验版本及 28 字节包长，解析 RTP/PTP 时间与 Clock Identity，并用收包单调时间估算偏移 | 仅接受当前音频控制端地址；字段偏移来自 openairplay；单向收包延迟使偏移估算不精确 |
-| `SETRATEANCHORTIME` | timeline ID 与新鲜 `0xD7` Clock Identity 匹配时，将 network time 映射成本机 monotonic 锚点；否则用 RTSP 到达时间回退 | 使用 networkTimeSecs/networkTimeFrac 排程有依据，但偏移依赖单向包到达估算，不是完整 PTP 校时 |
+| AirPlay `0xD7` | `AudioStreamReceiver` 校验版本及 28 字节包长，解析 RTP、32.32 PTP 时间与 Clock Identity，并用收包单调时间估算偏移 | 仅接受当前音频控制端地址；字段偏移来自公开 sender 实现；单向收包延迟使偏移估算不精确 |
+| AirPlay `0xD4` | 校验 20 字节 NTP sync；解析无延迟 RTP、NTP 时间和带输出延迟的 RTP；若 timing exchange 有新鲜发送端偏移，则用 NTP 时间细化无延迟参考锚点 | AirPlay 1 NTP 和 AirPlay 2 PTP 字段不能混用；NTP 偏移仍受交换延迟和有效期影响 |
+| `SETRATEANCHORTIME` | timeline ID 与新鲜 `0xD7` Clock Identity 匹配时，将 network time（32.32 秒格式）映射成本机 monotonic 锚点；否则用 RTSP 到达时间回退 | 使用 networkTimeSecs/networkTimeFrac 排程有依据，但偏移依赖单向包到达估算，不是完整 PTP 校时 |
 
-当前代码位置：`AirPlayServer.Connection.run()` 记录请求读取完成后的单调毫秒并给响应加实际处理耗时；`timingPeerInfo()` 返回 ClockID 但没有 ClockPorts；`AudioStreamReceiver.receive()` 解析 `0xD7` 时间通知和 `0x56` 重传响应，`PtpClockMapper` 将匹配的 PTP 时间估算到本机单调时钟。
+当前代码位置：`AirPlayServer.Connection.run()` 记录请求读取完成后的单调毫秒并给响应加实际处理耗时；`timingPeerInfo()` 返回 ClockID 但没有 ClockPorts；`AudioStreamReceiver.receive()` 解析 `0xD7` PTP、`0xD4` NTP 和 `0x56` 重传响应，`PtpClockMapper` 及 `TimingClient` 将匹配的时间估算到本机单调时钟。
 
 ## 已完成调整
 
 1. 所有 HTTP/RTSP 响应都返回接收端单调毫秒时间和实际处理耗时，包括 PTP 协商前的 `/info`。
 2. `ClockPorts` 继续省略。参考资料已说明它是 PTP 逻辑端口映射，但当前接收端没有运行对应的 gPTP 时序端口，不能虚构一个值。
-3. `0xD7` announce 现已按 RTCP 版本、长度和字段位置解析；匹配的 clock identity 可建立近似的一向时间偏移，供 `SETRATEANCHORTIME` 使用，偏移过期或 ID 不匹配时回退到本机到达时间。
+3. `0xD7` announce 现已按 AirPlay 固定 28 字节布局和字段位置解析；匹配的 clock identity 可建立近似的一向时间偏移，供 `SETRATEANCHORTIME` 使用，偏移过期或 ID 不匹配时回退到本机到达时间。
+4. `0xD4` sync 现已按 AirPlay 的固定 20 字节布局解析；AirPlay 1 timing exchange 提供新鲜偏移时，播放线程使用无延迟 RTP 字段更新锚点，不清空队列，音频包自身的输出延迟自然保留。
 
 ## 后续实施路径
 

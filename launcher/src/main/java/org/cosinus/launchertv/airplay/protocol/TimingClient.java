@@ -23,6 +23,7 @@ final class TimingClient {
     private Thread thread;
     private volatile boolean running;
     private volatile long offsetNanoseconds;
+    private volatile long offsetUpdatedAtMillis;
 
     TimingClient(InetAddress clientAddress, int clientPort) throws IOException {
         this.clientAddress = clientAddress;
@@ -59,6 +60,22 @@ final class TimingClient {
         return offsetNanoseconds;
     }
 
+    /** Maps an NTP timestamp from the sender clock to this process's monotonic time. */
+    Long toLocalMonotonicNanos(long senderNtpTimestamp) {
+        long nowMillis = System.currentTimeMillis();
+        if (offsetUpdatedAtMillis == 0 || nowMillis - offsetUpdatedAtMillis > 10000L) {
+            return null;
+        }
+        long senderNanos = ntpToNanoseconds(senderNtpTimestamp);
+        long localNtpNanos = senderNanos - offsetNanoseconds;
+        long currentLocalNtpNanos = ntpToNanoseconds(ntpNow());
+        long delta = localNtpNanos - currentLocalNtpNanos;
+        if (delta > 60000000000L || delta < -60000000000L) {
+            return null;
+        }
+        return System.nanoTime() + delta;
+    }
+
     private void loop() {
         byte[] buffer = new byte[128];
         long nextRequest = 0;
@@ -89,6 +106,7 @@ final class TimingClient {
                 long remoteTransmit = readLong(buffer, 24);
                 long offset = ((remoteReceive - originate) + (remoteTransmit - receiveTime)) / 2;
                 offsetNanoseconds = ntpToNanoseconds(offset);
+                offsetUpdatedAtMillis = System.currentTimeMillis();
             } else if (type == 0x52) {
                 byte[] reply = new byte[32];
                 reply[0] = (byte) 0x80;

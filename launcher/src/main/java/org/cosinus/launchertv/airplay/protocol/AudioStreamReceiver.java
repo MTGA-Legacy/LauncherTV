@@ -20,6 +20,7 @@ final class AudioStreamReceiver {
     private final MediaKeys.AudioDecryptor decryptor;
     private final ReceiverListener listener;
     private final PtpClockMapper ptpClockMapper;
+    private final TimingClient timingClient;
     private final InetAddress clientAddress;
     private final int clientControlPort;
     /** How many packets may queue behind a missing one before it is given up. */
@@ -46,13 +47,15 @@ final class AudioStreamReceiver {
     private long packetsReceived;
     private long lastReport;
     private long lastPtpAnnounceLogNanos;
+    private long lastNtpSyncLogNanos;
 
     AudioStreamReceiver(MediaKeys.AudioDecryptor decryptor, ReceiverListener listener,
                         InetAddress clientAddress, int clientControlPort, int reorderWindow,
-                        PtpClockMapper ptpClockMapper) throws IOException {
+                        PtpClockMapper ptpClockMapper, TimingClient timingClient) throws IOException {
         this.decryptor = decryptor;
         this.listener = listener;
         this.ptpClockMapper = ptpClockMapper;
+        this.timingClient = timingClient;
         this.clientAddress = clientAddress;
         this.clientControlPort = clientControlPort;
         this.reorderWindow = reorderWindow;
@@ -151,11 +154,12 @@ final class AudioStreamReceiver {
                     if (clientAddress.equals(packet.getAddress())) {
                         receivePtpAnnounce(buffer, length, packetReceivedNanos);
                     }
+                } else if (packetType == 0xD4 && clientAddress.equals(packet.getAddress())) {
+                    receiveNtpAnnounce(buffer, length, packetReceivedNanos);
                 } else if (type == 0x56 && length >= 16) {
                     // Resent packet: the original RTP packet follows a 4-byte header.
                     enqueue(buffer, 4, length - 4);
                 }
-                // 0x54 sync packets map RTP time to NTP time; playback here is arrival-paced.
                 continue;
             }
             if (type == 0x60 || type == 0x61) {
@@ -170,22 +174,57 @@ final class AudioStreamReceiver {
         if (length < 28 || ((packet[0] & 0xC0) != 0x80)) {
             return;
         }
-        int packetWords = (((packet[2] & 0xFF) << 8) | (packet[3] & 0xFF)) + 1;
-        if (packetWords * 4 != 28) {
-            return;
-        }
 
         long senderRtpTimestamp = readUnsignedInt(packet, 4);
-        long senderPtpNanos = readLong(packet, 8);
+        long ptpSeconds = readUnsignedInt(packet, 8);
+        long ptpFraction = readUnsignedInt(packet, 12);
+        if (ptpSeconds > Long.MAX_VALUE / 1000000000L) {
+            return;
+        }
+        long senderPtpNanos = ptpSeconds * 1000000000L
+                + ((ptpFraction * 1000000000L) >>> 32);
         long playAtRtpTimestamp = readUnsignedInt(packet, 16);
         long clockIdentity = readLong(packet, 20);
         ptpClockMapper.observe(clockIdentity, senderPtpNanos, localReceiveNanos);
+        Long localSyncTime = ptpClockMapper.toLocalMonotonicNanos(clockIdentity,
+                ptpSeconds, ptpFraction);
+        if (localSyncTime != null) {
+            // The first RTP timestamp is the no-latency reference. Audio RTP
+            // timestamps may be shifted into the future by the sender's
+            // output latency, so anchor that reference and let the queued
+            // frames naturally wait for the shift.
+            listener.onAudioSyncAnchor(senderRtpTimestamp, localSyncTime);
+        }
         long now = localReceiveNanos;
         if (lastPtpAnnounceLogNanos == 0 || now - lastPtpAnnounceLogNanos >= 5000000000L) {
             lastPtpAnnounceLogNanos = now;
             ReceiverLog.i(TAG, "AirPlay PTP announce: senderRtp=" + senderRtpTimestamp
                     + " ptpNanos=" + senderPtpNanos + " playAtRtp=" + playAtRtpTimestamp
                     + " clockIdentity=" + ReceiverLog.hex(packet, 20, 8));
+        }
+    }
+
+    /** Uses a fresh AirPlay 1 NTP offset to refine the RTP playback clock. */
+    private void receiveNtpAnnounce(byte[] packet, int length, long localReceiveNanos) {
+        if (length < 20 || (packet[0] & 0xC0) != 0x80) {
+            return;
+        }
+        long senderRtpTimestamp = readUnsignedInt(packet, 4);
+        long senderNtpTimestamp = readLong(packet, 8);
+        long playAtRtpTimestamp = readUnsignedInt(packet, 16);
+        Long localPlayTime = timingClient == null
+                ? null : timingClient.toLocalMonotonicNanos(senderNtpTimestamp);
+        if (localPlayTime != null) {
+            // AirPlay's first RTP field is the no-latency reference; the
+            // second field is the timestamp carried by the audio packets.
+            listener.onAudioSyncAnchor(senderRtpTimestamp, localPlayTime);
+        }
+        long now = localReceiveNanos;
+        if (lastNtpSyncLogNanos == 0 || now - lastNtpSyncLogNanos >= 5000000000L) {
+            lastNtpSyncLogNanos = now;
+            ReceiverLog.i(TAG, "AirPlay NTP announce: senderRtp=" + senderRtpTimestamp
+                    + " playAtRtp=" + playAtRtpTimestamp + " localClock="
+                    + (localPlayTime != null ? "synchronized" : "arrival-fallback"));
         }
     }
 

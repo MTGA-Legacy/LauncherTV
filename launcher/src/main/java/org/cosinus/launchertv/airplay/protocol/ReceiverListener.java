@@ -42,6 +42,9 @@ public interface ReceiverListener {
     /** Starts or pauses native audio against RTP and local monotonic clock anchors. */
     void onAudioRateAnchor(float rate, long rtpTimestamp, long localMonotonicNanos);
 
+    /** Updates an active audio stream's RTP-to-local-time sync without flushing buffered frames. */
+    void onAudioSyncAnchor(long rtpTimestamp, long localMonotonicNanos);
+
     /** Volume in AirPlay decibels: 0 is full scale, -30 the quietest audible step, -144 mute. */
     void onVolume(float decibels);
 

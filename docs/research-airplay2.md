@@ -97,6 +97,7 @@ playDelay = (frameRtpTime - anchorRtpTime) / sampleRate - elapsedMonotonic
 - HAP 配对、加密 event socket、`SETPEERS`/`SETPEERSX`、`SETRATEANCHORTIME` 和 `rate=0/1` 控制已接入；event 通道按 RTSP 会话释放。
 - 响应带接收端单调时钟时间头；音频控制口解析 `0xD7` 的 sender RTP、PTP 时间、play-at RTP 与 Clock Identity。Clock Identity 与 anchor timeline ID 匹配且样本不旧时，使用单向收包偏移估算播放锚点；否则退回命令到达锚点。
 - 单向偏移含网络延迟误差。项目没有实现双向 gPTP Sync/Follow_Up、Delay_Req/Resp，也未返回 `ClockPorts`；不能据此宣称精确 PTP 或多房间同步。
+- AirPlay 1 NTP `0xD4` 时间通知也已解析；若独立 timing exchange 在 10 秒内得到新鲜 NTP 偏移，则更新实时音频的 RTP 锚点，过期时回退到控制消息到达锚点。
 - API 19 云端构建与签名检查已由 GitHub Actions 覆盖。Apple 发送端和 Android 4.4 电视的运行兼容仍需实机验证。
 
 ## 参考来源

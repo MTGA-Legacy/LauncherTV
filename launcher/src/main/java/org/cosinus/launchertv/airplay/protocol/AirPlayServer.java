@@ -1033,7 +1033,7 @@ public final class AirPlayServer {
                                 replyStream.put("audioBufferSize", audioBufferSize);
                             } else {
                                 audioReceiver = new AudioStreamReceiver(decryptor, listener, socket.getInetAddress(),
-                                        clientControlPort, reorderWindow, ptpClockMapper);
+                                        clientControlPort, reorderWindow, ptpClockMapper, timingClient);
                                 activateAudioReceiver(audioReceiver);
                                 audioReceiver.start();
                                 replyStream.put("dataPort", (long) audioReceiver.dataPort());
