@@ -76,7 +76,6 @@ public class CastReceiverService extends Service {
 	public static final String COMMAND_SEEK = "seek";
 	public static final String COMMAND_VOLUME = "volume";
 
-	private static final int HTTP_PORT = 8765;
 	private static final int SSDP_PORT = 1900;
 	private static final String SSDP_GROUP = "239.255.255.250";
 	private static final String DEVICE_UUID = "uuid:mtga-launchertv-6d5b5f7d-8b34-4f54-9b42-19c8b1f4c1a9";
@@ -90,6 +89,7 @@ public class CastReceiverService extends Service {
 	private final Object stateLock = new Object();
 	private volatile boolean running;
 	private ServerSocket serverSocket;
+	private volatile int httpPort;
 	private Thread serverThread;
 	private Thread ssdpThread;
 	private Thread eventThread;
@@ -362,6 +362,18 @@ public class CastReceiverService extends Service {
 
 	private void startServers() {
 		running = true;
+		try {
+			// Let the system choose an available port so the built-in renderer can
+			// coexist with a vendor renderer that already owns a fixed HTTP port.
+			serverSocket = new ServerSocket();
+			serverSocket.setReuseAddress(true);
+			serverSocket.bind(new InetSocketAddress(0));
+			httpPort = serverSocket.getLocalPort();
+		} catch (IOException exception) {
+			running = false;
+			logError("Unable to bind cast HTTP server", exception);
+			return;
+		}
 		serverThread = new Thread(new Runnable() {
 			@Override
 			public void run() {
@@ -403,20 +415,18 @@ public class CastReceiverService extends Service {
 	}
 
 	private void runHttpServer() {
-		try {
-			serverSocket = new ServerSocket(HTTP_PORT);
-			serverSocket.setReuseAddress(true);
-			while (running) {
-				try {
-					new HttpRequest(serverSocket.accept()).start();
-				} catch (IOException exception) {
-					if (running) {
-						logError("HTTP accept failed", exception);
-					}
+		ServerSocket socket = serverSocket;
+		if (socket == null) {
+			return;
+		}
+		while (running) {
+			try {
+				new HttpRequest(socket.accept()).start();
+			} catch (IOException exception) {
+				if (running) {
+					logError("HTTP accept failed", exception);
 				}
 			}
-		} catch (IOException exception) {
-			logError("HTTP server failed", exception);
 		}
 	}
 
@@ -469,7 +479,7 @@ public class CastReceiverService extends Service {
 
 	private void sendSsdpAnnouncements(MulticastSocket socket, String notification) throws IOException {
 		String address = localAddress();
-		String location = "http://" + address + ":" + HTTP_PORT + "/device.xml";
+		String location = "http://" + address + ":" + httpPort + "/device.xml";
 		sendSsdpAnnouncement(socket, notification, "upnp:rootdevice",
 				DEVICE_UUID + "::upnp:rootdevice", location, false);
 		sendSsdpAnnouncement(socket, notification, DEVICE_UUID, DEVICE_UUID, location, false);
@@ -487,7 +497,7 @@ public class CastReceiverService extends Service {
 				DEVICE_UUID + "::urn:schemas-upnp-org:service:ConnectionManager:1", location, false);
 		sendSsdpAnnouncement(socket, notification, DIAL_SERVICE,
 				DEVICE_UUID + "::" + DIAL_SERVICE,
-				"http://" + address + ":" + HTTP_PORT + "/dial/device.xml", true);
+				"http://" + address + ":" + httpPort + "/dial/device.xml", true);
 	}
 
 	private void sendSsdpAnnouncement(MulticastSocket socket, String notification, String target,
@@ -500,7 +510,7 @@ public class CastReceiverService extends Service {
 				+ "NT: " + target + "\r\n"
 				+ "NTS: " + notification + "\r\n"
 				+ "SERVER: MTGA-LauncherTV/1.0 UPnP/1.0\r\n"
-				+ (dial ? "APPLICATION-URL: http://" + address + ":" + HTTP_PORT + "/apps/\r\n" : "")
+				+ (dial ? "APPLICATION-URL: http://" + address + ":" + httpPort + "/apps/\r\n" : "")
 				+ "USN: " + usn + "\r\n\r\n";
 		byte[] bytes = message.getBytes(Charset.forName("US-ASCII"));
 		socket.send(new DatagramPacket(bytes, bytes.length,
@@ -522,7 +532,7 @@ public class CastReceiverService extends Service {
 			return;
 		}
 		String address = localAddress();
-		String location = "http://" + address + ":" + HTTP_PORT
+		String location = "http://" + address + ":" + httpPort
 				+ (dial ? "/dial/device.xml" : "/device.xml");
 		String usn = DEVICE_UUID + "::" + searchTarget;
 		if (DEVICE_UUID.equalsIgnoreCase(searchTarget)) {
@@ -538,7 +548,7 @@ public class CastReceiverService extends Service {
 				+ "LOCATION: " + location + "\r\n"
 				+ "SERVER: MTGA-LauncherTV/1.0 UPnP/1.0\r\n"
 				+ "ST: " + searchTarget + "\r\n"
-				+ (dial ? "Application-URL: http://" + address + ":" + HTTP_PORT + "/apps/\r\n" : "")
+				+ (dial ? "Application-URL: http://" + address + ":" + httpPort + "/apps/\r\n" : "")
 				+ "USN: " + usn + "\r\n\r\n";
 		byte[] bytes = response.getBytes(Charset.forName("US-ASCII"));
 		DatagramPacket reply = new DatagramPacket(bytes, bytes.length,
@@ -564,8 +574,8 @@ public class CastReceiverService extends Service {
 				+ "DATE: " + new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US)
 				.format(new Date()) + "\r\n"
 				+ "EXT:\r\n"
-				+ "LOCATION: http://" + address + ":" + HTTP_PORT + "/dial/device.xml\r\n"
-				+ "APPLICATION-URL: http://" + address + ":" + HTTP_PORT + "/apps/\r\n"
+				+ "LOCATION: http://" + address + ":" + httpPort + "/dial/device.xml\r\n"
+				+ "APPLICATION-URL: http://" + address + ":" + httpPort + "/apps/\r\n"
 				+ "SERVER: MTGA-LauncherTV/1.0 UPnP/1.0 DIAL/1.0\r\n"
 				+ "ST: " + DIAL_SERVICE + "\r\n"
 				+ "USN: " + DEVICE_UUID + "::" + DIAL_SERVICE + "\r\n\r\n";
@@ -1042,7 +1052,7 @@ public class CastReceiverService extends Service {
 	}
 
 	private String deviceDescription() {
-		String base = "http://" + localAddress() + ":" + HTTP_PORT;
+		String base = "http://" + localAddress() + ":" + httpPort;
 		return "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
 				+ "<root xmlns=\"urn:schemas-upnp-org:device-1-0\"><specVersion>"
 				+ "<major>1</major><minor>0</minor></specVersion><device>"
@@ -1463,7 +1473,7 @@ public class CastReceiverService extends Service {
 								"POST".equalsIgnoreCase(method) ? "Created" : "OK", dialBody,
 								"application/xml; charset=\"utf-8\"");
 					if ("POST".equalsIgnoreCase(method)) {
-						response.header("Location", "http://" + localAddress() + ":" + HTTP_PORT
+						response.header("Location", "http://" + localAddress() + ":" + httpPort
 							+ "/apps/" + DIAL_APP_NAME);
 					}
 				} else if ("GET".equalsIgnoreCase(method)) {

@@ -9,7 +9,7 @@ Android API 19 可用的 Java `Service`、`ServerSocket` 和 `MediaPlayer` 实�
 - 启动桌面时启动 `CastReceiverService`。
 - 设备开机后由 `CastBootReceiver` 自动启动。
 - 服务使用 `START_STICKY`，Android 8 及以上显示低优先级前台通知。
-- 服务监听 SSDP `239.255.255.250:1900`，HTTP 控制端口为 `8765`。
+- 服务监听 SSDP `239.255.255.250:1900`，HTTP 控制端口由系统动态分配，并通过 SSDP 的 `LOCATION` 和 DIAL `APPLICATION-URL` 公布。
 
 ## 与系统乐播投屏共存
 
