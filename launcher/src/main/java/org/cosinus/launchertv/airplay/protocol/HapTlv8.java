@@ -25,6 +25,7 @@ final class HapTlv8 {
     static final int STATE = 0x06;
     static final int ERROR = 0x07;
     static final int SIGNATURE = 0x0A;
+    static final int FLAGS = 0x13;
 
     static Map<Integer, byte[]> decode(byte[] data) {
         Map<Integer, byte[]> values = new LinkedHashMap<Integer, byte[]>();

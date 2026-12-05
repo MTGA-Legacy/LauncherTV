@@ -10,8 +10,9 @@ public final class ReceiverConfiguration {
      * AirPlay feature bits, as advertised by UxPlay: URL video, photo, screen mirroring, audio,
      * legacy pairing (bit 27) and FairPlay SAP v2.5. HLS URL playback is not advertised.
      */
-    public static final long FEATURES = 0x5A7FFEE7L;
-    public static final String FEATURES_TEXT = "0x5A7FFEE7,0x0";
+    /** Legacy media bits plus CoreUtils, HomeKit and transient AirPlay 2 pairing bits. */
+    public static final long FEATURES = 0x000140405A7FFEE7L;
+    public static final String FEATURES_TEXT = "0x5A7FFEE7,0x14040";
     public static final String MODEL = "AppleTV3,2";
     public static final String SOURCE_VERSION = "220.68";
 

@@ -296,7 +296,8 @@ public final class AirPlayServer {
                 response.body("application/x-apple-binary-plist", BinaryPropertyList.write(info(request)));
             } else if (method.equals("POST") && path.equals("/pair-setup")) {
                 if (isHapTlv(request)) {
-                    response.body("application/pairing+tlv8", hapPairing.handlePairSetup(request.body));
+                    response.body("application/pairing+tlv8", hapPairing.handlePairSetup(request.body,
+                            "4".equals(request.header("X-Apple-HKP"))));
                 } else {
                     if (request.body.length != 32) {
                         ReceiverLog.w(TAG, "pair-setup with " + request.body.length

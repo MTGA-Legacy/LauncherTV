@@ -30,6 +30,7 @@ final class HapPairing {
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final String USERNAME = "Pair-Setup";
     private static final String PIN = "3939";
+    private static final int TRANSIENT_FLAG = 0x10;
     private static final SRP6GroupParameters GROUP = SRP6StandardGroups.rfc5054_3072;
     private static final BigInteger N = GROUP.getN();
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -50,6 +51,7 @@ final class HapPairing {
     private byte[] verifySharedSecret;
     private byte[] verifyKey;
     private byte[][] pendingSessionKeys;
+    private boolean transientPairing;
 
     HapPairing(byte[] identitySeed, String pairingIdentifier, byte[] savedIdentifier,
             byte[] savedPublicKey, Store store) {
@@ -62,10 +64,15 @@ final class HapPairing {
     }
 
     byte[] handlePairSetup(byte[] body) {
+        return handlePairSetup(body, false);
+    }
+
+    byte[] handlePairSetup(byte[] body, boolean transientHint) {
         Map<Integer, byte[]> values = HapTlv8.decode(body);
         int state = firstByte(values.get(HapTlv8.STATE));
         try {
             if (state == 0 || state == 1) {
+                transientPairing = transientHint || hasTransientFlag(values.get(HapTlv8.FLAGS));
                 return pairSetupM2();
             }
             if (state == 3) {
@@ -133,6 +140,16 @@ final class HapPairing {
                 sha512(USERNAME.getBytes(UTF8)), salt, pad(clientA), serverB, srpKey);
         if (!MessageDigest.isEqual(expected, values.get(HapTlv8.PROOF))) {
             return HapTlv8.withError(4, 2);
+        }
+        if (transientPairing) {
+            pendingSessionKeys = new byte[][]{
+                    HapCrypto.hkdf(srpKey, "Control-Salt", "Control-Read-Encryption-Key", 32),
+                    HapCrypto.hkdf(srpKey, "Control-Salt", "Control-Write-Encryption-Key", 32)
+            };
+            Map<Integer, byte[]> response = new LinkedHashMap<Integer, byte[]>();
+            response.put(HapTlv8.STATE, new byte[]{4});
+            response.put(HapTlv8.PROOF, sha512(pad(clientA), values.get(HapTlv8.PROOF), srpKey));
+            return HapTlv8.encode(response);
         }
         Map<Integer, byte[]> response = new LinkedHashMap<Integer, byte[]>();
         response.put(HapTlv8.STATE, new byte[]{4});
@@ -260,6 +277,10 @@ final class HapPairing {
 
     private static int firstByte(byte[] value) {
         return value == null || value.length == 0 ? 0 : value[0] & 0xff;
+    }
+
+    private static boolean hasTransientFlag(byte[] value) {
+        return value != null && value.length > 0 && (value[0] & TRANSIENT_FLAG) != 0;
     }
 
     private static byte[] pad(BigInteger value) {
