@@ -89,15 +89,15 @@ openairplay 的参考链路把 `rate=1` 和 `rtpTime` 转成 `play-<rtpTime>` �
 playDelay = (frameRtpTime - anchorRtpTime) / sampleRate - elapsedMonotonic
 ```
 
-其实现会在帧早到时等待、严重迟到时丢弃，并扣除输出设备延迟。MTGA 可以用 Java/API 19 自己实现本地节奏控制。当前实现把收到 `rate=1` 时的本机 monotonic 时间与 `rtpTime` 关联；帧早到时等待，锚点之前的帧会丢弃，帧晚到时立即解码。plist 中的 `networkTimeSecs`、`networkTimeFrac` 和 `networkTimeTimelineID` 需要真正的 PTP 时钟映射才能转换为本机共享时间；当前实现不使用它们，所以不能标记为完整 PTP 或多房间同步。
+其实现会在帧早到时等待、严重迟到时丢弃，并扣除输出设备延迟。MTGA 可以用 Java/API 19 自己实现本地节奏控制。当前实现优先使用最近 `0xD7` announce 的 Clock Identity 和 PTP 时间估算 `networkTimeSecs`、`networkTimeFrac` 到本机 monotonic 的锚点；没有匹配或样本过期时，回退到收到 `rate=1` 的本机时刻。该估算仍受单向网络延迟影响，不能标记为完整 PTP 或多房间同步。
 
-## 对当前 Android 实现的落地顺序
+## 当前 Android 实现状态
 
-1. 在 binary plist `SETUP` 解析中优先读取 `streams[].shk`、`streams[].shiv`；存在 `streams` 时不要因为缺少 `ekey/eiv` 直接返回“未建立会话”。
-2. 为 `type=96/103` 增加 ChaCha20-Poly1305 RTP 解密分支；保留现有 AES-CBC 分支，并按 key 长度区分路径。
-3. 增加每个 AirPlay RTSP 连接的 `recorded` 状态和 `Events-Salt` 加密 event socket 生命周期，再接入 native AP2 audio。
-4. 控制连接增加 `SETPEERS`、`SETPEERSX` 和 `SETRATEANCHORTIME` 的最小兼容处理：保存当前连接的 peer/anchor 状态并记录摘要，并将 `rate=0/1` 接到原生音频输出的暂停/恢复。
-5. 先用离线 packet fixture 覆盖 RTP 拆包、AAD、nonce、tag 边界；GitHub Actions 只证明编译/静态检查，真实 Apple 客户端兼容性仍需目标电视联调。
+- Phase 2 `SETUP` 读取 `streams[].shk`/`shiv`，支持 `type=96` 实时 RTP 和 `type=103` buffered TCP 音频，并保留 AirPlay 1 AES-CBC 路径。
+- HAP 配对、加密 event socket、`SETPEERS`/`SETPEERSX`、`SETRATEANCHORTIME` 和 `rate=0/1` 控制已接入；event 通道按 RTSP 会话释放。
+- 响应带接收端单调时钟时间头；音频控制口解析 `0xD7` 的 sender RTP、PTP 时间、play-at RTP 与 Clock Identity。Clock Identity 与 anchor timeline ID 匹配且样本不旧时，使用单向收包偏移估算播放锚点；否则退回命令到达锚点。
+- 单向偏移含网络延迟误差。项目没有实现双向 gPTP Sync/Follow_Up、Delay_Req/Resp，也未返回 `ClockPorts`；不能据此宣称精确 PTP 或多房间同步。
+- API 19 云端构建与签名检查已由 GitHub Actions 覆盖。Apple 发送端和 Android 4.4 电视的运行兼容仍需实机验证。
 
 ## 参考来源
 
@@ -115,4 +115,4 @@ playDelay = (frameRtpTime - anchorRtpTime) / sampleRate - elapsedMonotonic
 
 ## 证据边界
 
-以上结论来自公开源码静态阅读。openairplay 将 `networkTimeSecs`/`networkTimeFrac` 换算为远端 monotonic 纳秒，并把 fraction 定义为 1/2^64 秒；其说明指出手机休眠时远端 uptime 时钟会停止。该源码没有实现这个远端 monotonic 时钟到接收端本机时钟的 PTP 映射。基于 `rtpTime` 的本地单调时钟调度只能改善单接收端播放节奏，不能证明 AirPlay 2 PTP 或多房间同步。尚未证明 MTGA LauncherTV 在 Android 4.4 真实硬件上能接收 Apple 客户端的原生 AirPlay 2 音频；仍需 GitHub Actions 构建、APK 签名检查和真实设备联调。
+以上结论来自公开源码静态阅读。openairplay 将 `networkTimeSecs`/`networkTimeFrac` 换算为远端 monotonic 纳秒，并把 fraction 定义为 1/2^64 秒；该源码本身没有实现远端时钟到本机时钟映射。MTGA 目前用匹配的 `0xD7` 时钟身份和本机收包时刻估算偏移，网络延迟会直接进入误差。GitHub Actions 证明 API 19 代码可构建、Lint/Checkstyle 通过且 APK 签名有效；它没有证明 Apple 设备端到端协议兼容或电视上的播放效果。

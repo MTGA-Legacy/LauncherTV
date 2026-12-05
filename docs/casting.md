@@ -13,8 +13,8 @@ Android API 19 可用的 Java `Service`、`ServerSocket` 和 `MediaPlayer` 实�
 
 ## 与系统乐播投屏共存
 
-服务使用独立的设备名、UUID、HTTP 端口和设备描述，不会停止、禁用或接管系统乐播投屏。
-手机投屏列表可以同时显示系统乐播设备和 `MTGA LauncherTV Cast`。
+服务使用独立的设备名、UUID、动态 HTTP 端口和设备描述，不会停止、禁用或接管系统乐播投屏。Lelink UDP `25353` 尝试以 `SO_REUSEADDR` 共享；端口被独占时继续通过 mDNS 公告服务。
+手机端是否同时显示两台设备还取决于发送端、电视固件的多播转发和固定端口占用，需在目标设备上验证。
 
 ## 支持的控制
 

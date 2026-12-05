@@ -17,6 +17,7 @@ import java.io.InputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -228,8 +229,10 @@ public final class LelinkReceiver {
 
 	private void runDiscovery() {
 		try {
-			discoverySocket = new DatagramSocket(DISCOVERY_PORT);
+			discoverySocket = new DatagramSocket(null);
+			discoverySocket.setReuseAddress(true);
 			discoverySocket.setBroadcast(true);
+			discoverySocket.bind(new InetSocketAddress(DISCOVERY_PORT));
 			discoverySocket.setSoTimeout(1000);
 			long lastAnnounce = 0;
 			byte[] buffer = new byte[4096];
@@ -259,7 +262,7 @@ public final class LelinkReceiver {
 			}
 		} catch (IOException exception) {
 			if (running) {
-				Log.e(TAG, "Lelink discovery failed", exception);
+				Log.w(TAG, "Lelink UDP discovery unavailable; mDNS and HTTP remain active", exception);
 			}
 		}
 	}

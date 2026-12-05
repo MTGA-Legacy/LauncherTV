@@ -22,6 +22,7 @@ MTGA LauncherTV 现在内置 Lelink v1 接收层，代码位于
 
 ## 当前边界
 
+- 与系统乐播并行时，UDP `25353` 在 bind 前启用 `SO_REUSEADDR`；若系统服务仍独占该端口，Lelink mDNS 与动态 HTTP/RTSP 端口继续运行，PTBL UDP 搜索不可用；
 - 只声明 Lelink v1（`vv=0`）；Lelink v2 的 SRP6、Ed25519 和 ChaCha20 加密通道没有伪装成已完成；
 - 目前只接入公开实现验证过的 AAC-ELD 44.1 kHz 双声道镜像音轨；其他镜像音频格式、触控反控和 H.265/HEVC 镜像尚未接入；
 - URL 播放实际支持的编码、HLS 和 DRM 仍由电视 API19 `MediaPlayer` 决定。
