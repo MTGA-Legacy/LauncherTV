@@ -42,4 +42,9 @@ DLNA AVTransport 还提供媒体信息、设备能力、传输设置和当前可
 AirPlay URL 视频使用同一个 `CastPlaybackActivity` 播放器，支持 `POST /play` 的
 `Content-Location` 和 `Start-Position`，并处理 `/rate`、`/scrub`、`/stop` 控制。
 
+AirPlay 2 原生音频会读取 `streams[].shk`，按 RTP 时间戳和 SSRC 作为 AAD，解密负载后的
+ChaCha20-Poly1305 音频包；旧 AirPlay 1 音频继续使用 FairPlay 派生的 AES-CBC 路径。
+会话 SETUP 会返回独立的 event TCP 端口，服务接受 RECORD 和后续事件连接。真实 Apple
+设备联调仍是发布前验证项。
+
 该服务不实现 Miracast，也不修改系统投屏应用。卸载 MTGA LauncherTV 会同时移除其投屏服务。

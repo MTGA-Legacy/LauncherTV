@@ -30,7 +30,7 @@ final class AudioStreamReceiver {
     private Thread controlThread;
     private volatile boolean running;
 
-    private final byte[][] slots = new byte[SLOT_COUNT][];
+    private final Packet[] slots = new Packet[SLOT_COUNT];
     private final int[] slotSequence = new int[SLOT_COUNT];
     private final long[] slotTimestamp = new long[SLOT_COUNT];
     private boolean initialized;
@@ -173,9 +173,25 @@ final class AudioStreamReceiver {
         if (slots[slot] != null && slotSequence[slot] == sequence) {
             return;
         }
-        byte[] payload = new byte[length - 12];
+        int payloadLength = length - 12;
+        byte[] tag = null;
+        byte[] nonce = null;
+        byte[] aad = null;
+        if (decryptor.isChaCha()) {
+            if (payloadLength < 24) {
+                return;
+            }
+            payloadLength -= 24;
+            tag = new byte[16];
+            nonce = new byte[8];
+            aad = new byte[8];
+            System.arraycopy(packet, offset + 4, aad, 0, aad.length);
+            System.arraycopy(packet, offset + 12 + payloadLength, tag, 0, tag.length);
+            System.arraycopy(packet, offset + 12 + payloadLength + tag.length, nonce, 0, nonce.length);
+        }
+        byte[] payload = new byte[payloadLength];
         System.arraycopy(packet, offset + 12, payload, 0, payload.length);
-        slots[slot] = payload;
+        slots[slot] = new Packet(payload, tag, nonce, aad);
         slotSequence[slot] = sequence;
         slotTimestamp[slot] = timestamp;
         if ((short) (sequence - highestSequence) > 0) {
@@ -235,10 +251,10 @@ final class AudioStreamReceiver {
     private void drain() {
         while (true) {
             int slot = nextSequence % SLOT_COUNT;
-            byte[] payload = slots[slot];
-            if (payload != null && slotSequence[slot] == nextSequence) {
+            Packet packet = slots[slot];
+            if (packet != null && slotSequence[slot] == nextSequence) {
                 slots[slot] = null;
-                deliver(payload, slotTimestamp[slot]);
+                deliver(packet, slotTimestamp[slot]);
                 nextSequence = (nextSequence + 1) & 0xFFFF;
                 continue;
             }
@@ -252,13 +268,14 @@ final class AudioStreamReceiver {
         }
     }
 
-    private void deliver(byte[] payload, long timestamp) {
+    private void deliver(Packet packet, long timestamp) {
+        byte[] payload = packet.payload;
         // AAC-ELD streams open with 4-byte "no data" markers instead of audio.
         if (payload.length == 4 && payload[0] == 0x00 && payload[1] == 0x68 && payload[2] == 0x34 && payload[3] == 0x00) {
             return;
         }
         try {
-            decryptor.decrypt(payload, 0, payload.length);
+            decryptor.decrypt(payload, 0, payload.length, packet.tag, packet.nonce, packet.aad);
         } catch (Exception error) {
             ReceiverLog.e(TAG, "Audio decryption failed", error);
             return;
@@ -273,5 +290,19 @@ final class AudioStreamReceiver {
                     + " bytes starts " + ReceiverLog.hex(payload, 0, Math.min(8, payload.length)));
         }
         listener.onAudioFrame(payload, timestamp);
+    }
+
+    private static final class Packet {
+        final byte[] payload;
+        final byte[] tag;
+        final byte[] nonce;
+        final byte[] aad;
+
+        Packet(byte[] payload, byte[] tag, byte[] nonce, byte[] aad) {
+            this.payload = payload;
+            this.tag = tag;
+            this.nonce = nonce;
+            this.aad = aad;
+        }
     }
 }

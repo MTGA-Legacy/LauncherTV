@@ -37,7 +37,11 @@ public final class AirPlayServer {
     private final byte[] controllerPublicKey;
 
     private ServerSocket serverSocket;
+    /** Separate TCP endpoint used by native AirPlay 2 event messages. */
+    private ServerSocket eventServerSocket;
+    private Socket eventSocket;
     private Thread acceptThread;
+    private Thread eventAcceptThread;
     private volatile boolean running;
     private final List<Connection> connections = new ArrayList<>();
     private Connection streamingConnection;
@@ -73,6 +77,8 @@ public final class AirPlayServer {
         serverSocket = new ServerSocket();
         serverSocket.setReuseAddress(true);
         serverSocket.bind(new InetSocketAddress(configuration.controlPort));
+        eventServerSocket = new ServerSocket(0);
+        eventServerSocket.setReuseAddress(true);
         running = true;
         acceptThread = new Thread(new Runnable() {
             @Override
@@ -81,7 +87,15 @@ public final class AirPlayServer {
             }
         }, "AirPlayAccept");
         acceptThread.start();
+        eventAcceptThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                eventLoop();
+            }
+        }, "AirPlayEvents");
+        eventAcceptThread.start();
         ReceiverLog.i(TAG, "Listening on port " + configuration.controlPort);
+        ReceiverLog.i(TAG, "AirPlay 2 event port " + eventServerSocket.getLocalPort());
     }
 
     public void stop() {
@@ -92,11 +106,69 @@ public final class AirPlayServer {
                 if (serverSocket != null) serverSocket.close();
             } catch (IOException ignored) {
             }
+            try {
+                if (eventServerSocket != null) eventServerSocket.close();
+            } catch (IOException ignored) {
+            }
+            try {
+                if (eventSocket != null) eventSocket.close();
+            } catch (IOException ignored) {
+            }
             open = new ArrayList<>(connections);
         }
         for (Connection connection : open) {
             connection.close();
         }
+    }
+
+    private void eventLoop() {
+        while (running) {
+            Socket socket = null;
+            try {
+                socket = eventServerSocket.accept();
+                synchronized (this) {
+                    if (eventSocket != null) {
+                        try {
+                            eventSocket.close();
+                        } catch (IOException ignored) {
+                        }
+                    }
+                    eventSocket = socket;
+                }
+                socket.setSoTimeout(1000);
+                InputStream in = new BufferedInputStream(socket.getInputStream());
+                byte[] buffer = new byte[1024];
+                while (running && socket == eventSocket) {
+                    try {
+                        if (in.read(buffer) < 0) {
+                            break;
+                        }
+                    } catch (java.net.SocketTimeoutException timeout) {
+                        // Keep the event channel alive while waiting for the sender.
+                    }
+                }
+            } catch (IOException error) {
+                if (running) {
+                    ReceiverLog.w(TAG, "AirPlay event channel failed", error);
+                }
+            } finally {
+                synchronized (this) {
+                    if (eventSocket == socket) {
+                        eventSocket = null;
+                    }
+                }
+                if (socket != null) {
+                    try {
+                        socket.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    private synchronized int eventPort() {
+        return eventServerSocket == null ? 0 : eventServerSocket.getLocalPort();
     }
 
     /** Ends the current client's streams, for example when the user presses Back on the remote. */
@@ -190,6 +262,7 @@ public final class AirPlayServer {
         MirrorStreamReceiver mirrorReceiver;
         AudioStreamReceiver audioReceiver;
         boolean announcedClient;
+        boolean recorded;
         volatile boolean closed;
 
         Connection(Socket socket) {
@@ -330,6 +403,7 @@ public final class AirPlayServer {
             } else if (method.equals("SETUP")) {
                 setup(request, response);
             } else if (method.equals("RECORD")) {
+                recorded = true;
                 response.header("Audio-Latency", "11025");
                 response.header("Audio-Jack-Status", "connected; type=analog");
             } else if (method.equals("GET_PARAMETER")) {
@@ -577,7 +651,7 @@ public final class AirPlayServer {
                     timingClient.start();
                     reply.put("timingPort", (long) timingClient.localPort());
                 }
-                reply.put("eventPort", 0L);
+                reply.put("eventPort", (long) eventPort());
                 if (!announcedClient) {
                     announcedClient = true;
                     listener.onClientConnected(clientName, clientModel);
@@ -585,8 +659,19 @@ public final class AirPlayServer {
             }
 
             Object streams = body.get("streams");
+            if (!(streams instanceof List)) {
+                // Native AirPlay 2 sends a session SETUP before the stream SETUP.
+                reply.put("eventPort", (long) eventPort());
+            }
             if (streams instanceof List) {
-                if (sessionKey == null) {
+                boolean hasNativeAudioKey = false;
+                for (Object item : (List<?>) streams) {
+                    if (item instanceof Map && ((Map<?, ?>) item).get("shk") instanceof byte[]) {
+                        hasNativeAudioKey = true;
+                        break;
+                    }
+                }
+                if (sessionKey == null && !hasNativeAudioKey) {
                     throw new IllegalStateException("Stream SETUP before session SETUP");
                 }
                 List<Object> replyStreams = new ArrayList<>();
@@ -618,7 +703,24 @@ public final class AirPlayServer {
                                 + " usingScreen=" + usingScreen + " isMedia=" + stream.get("isMedia"));
                         // Mirroring audio wants low latency; music tolerates a deeper reorder window.
                         int reorderWindow = (compressionType == 8) ? 6 : 24;
-                        MediaKeys.AudioDecryptor decryptor = new MediaKeys.AudioDecryptor(sessionKey, audioInitializationVector);
+                        Object streamKey = stream.get("shk");
+                        MediaKeys.AudioDecryptor decryptor;
+                        Object streamIv = stream.get("shiv");
+                        if (streamKey instanceof byte[] && streamIv instanceof byte[]
+                                && ((byte[]) streamIv).length >= 16) {
+                            // Some AirPlay 2 realtime streams still select AES-CBC and provide
+                            // their own stream IV alongside shk.
+                            decryptor = new MediaKeys.AudioDecryptor((byte[]) streamKey, (byte[]) streamIv);
+                        } else if (streamKey instanceof byte[] && ((byte[]) streamKey).length >= 32) {
+                            // Native AirPlay 2 ChaCha streams provide a 32-byte key and carry
+                            // the nonce and authentication tag in every RTP packet.
+                            decryptor = new MediaKeys.AudioDecryptor((byte[]) streamKey, true);
+                        } else {
+                            if (sessionKey == null || audioInitializationVector == null) {
+                                throw new IllegalStateException("Audio stream has no usable key");
+                            }
+                            decryptor = new MediaKeys.AudioDecryptor(sessionKey, audioInitializationVector);
+                        }
                         listener.onAudioStarted(compressionType, samplesPerFrame, usingScreen || compressionType == 8);
                         synchronized (this) {
                             if (audioReceiver != null) audioReceiver.stop();

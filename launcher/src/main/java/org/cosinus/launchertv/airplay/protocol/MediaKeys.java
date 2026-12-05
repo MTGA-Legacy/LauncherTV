@@ -9,6 +9,10 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
+import org.bouncycastle.crypto.modes.ChaCha20Poly1305;
+import org.bouncycastle.crypto.params.AEADParameters;
+import org.bouncycastle.crypto.params.KeyParameter;
+
 /** Key derivation and decryption for the mirroring (AES-CTR) and audio (AES-CBC) streams. */
 public final class MediaKeys {
 
@@ -111,14 +115,31 @@ public final class MediaKeys {
         private final Cipher cipher;
         private final SecretKeySpec key;
         private final IvParameterSpec iv;
+        private final boolean chacha;
 
         public AudioDecryptor(byte[] sessionKey, byte[] initializationVector) throws Exception {
             cipher = Cipher.getInstance("AES/CBC/NoPadding");
             key = new SecretKeySpec(sessionKey, "AES");
             iv = new IvParameterSpec(initializationVector);
+            chacha = false;
+        }
+
+        /** Native AirPlay 2 realtime audio uses the per-packet stream key and nonce. */
+        public AudioDecryptor(byte[] streamKey, boolean chacha) throws Exception {
+            cipher = null;
+            key = new SecretKeySpec(streamKey, "AES");
+            iv = null;
+            this.chacha = chacha;
+        }
+
+        public boolean isChaCha() {
+            return chacha;
         }
 
         public void decrypt(byte[] data, int offset, int length) throws Exception {
+            if (chacha) {
+                throw new IllegalStateException("ChaCha20 audio requires RTP metadata");
+            }
             int encryptedLength = length / 16 * 16;
             if (encryptedLength == 0) {
                 return;
@@ -126,6 +147,29 @@ public final class MediaKeys {
             cipher.init(Cipher.DECRYPT_MODE, key, iv);
             byte[] plain = cipher.doFinal(data, offset, encryptedLength);
             System.arraycopy(plain, 0, data, offset, encryptedLength);
+        }
+
+        public void decrypt(byte[] data, int offset, int length, byte[] tag, byte[] nonce, byte[] aad)
+                throws Exception {
+            if (!chacha) {
+                decrypt(data, offset, length);
+                return;
+            }
+            if (tag == null || nonce == null || aad == null) {
+                throw new IllegalArgumentException("Missing AirPlay 2 RTP authentication data");
+            }
+            byte[] encrypted = new byte[length + tag.length];
+            System.arraycopy(data, offset, encrypted, 0, length);
+            System.arraycopy(tag, 0, encrypted, length, tag.length);
+            ChaCha20Poly1305 aead = new ChaCha20Poly1305();
+            aead.init(false, new AEADParameters(new KeyParameter(key.getEncoded()), 128, nonce, aad));
+            byte[] plain = new byte[aead.getOutputSize(encrypted.length)];
+            int count = aead.processBytes(encrypted, 0, encrypted.length, plain, 0);
+            count += aead.doFinal(plain, count);
+            if (count != length) {
+                throw new IllegalStateException("Unexpected AirPlay 2 RTP plaintext length " + count);
+            }
+            System.arraycopy(plain, 0, data, offset, count);
         }
     }
 }
