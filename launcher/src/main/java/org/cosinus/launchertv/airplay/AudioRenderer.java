@@ -192,7 +192,7 @@ final class AudioRenderer {
                 break;
             case COMPRESSION_AAC_LC:
             case 3: // AirPlay 2 buffered AAC-LC uses ct=3 on some senders.
-                openAacDecoder(new byte[]{0x12, 0x10}, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+                openAacDecoder(aacLcConfig(sampleRate), MediaCodecInfo.CodecProfileLevel.AACObjectLC);
                 break;
             case COMPRESSION_PCM:
                 break;
@@ -215,6 +215,29 @@ final class AudioRenderer {
         ReceiverLog.i(TAG, "Configuring " + codec.getName() + " with " + format);
         codec.configure(format, null, null, 0);
         codec.start();
+    }
+
+    /** Builds the two-byte AAC-LC AudioSpecificConfig for AirPlay's common stereo rates. */
+    private static byte[] aacLcConfig(int rate) {
+        int frequencyIndex;
+        switch (rate) {
+            case 96000: frequencyIndex = 0; break;
+            case 88200: frequencyIndex = 1; break;
+            case 64000: frequencyIndex = 2; break;
+            case 48000: frequencyIndex = 3; break;
+            case 44100: frequencyIndex = 4; break;
+            case 32000: frequencyIndex = 5; break;
+            case 24000: frequencyIndex = 6; break;
+            case 22050: frequencyIndex = 7; break;
+            case 16000: frequencyIndex = 8; break;
+            case 12000: frequencyIndex = 9; break;
+            case 11025: frequencyIndex = 10; break;
+            case 8000: frequencyIndex = 11; break;
+            case 7350: frequencyIndex = 12; break;
+            default: frequencyIndex = 4; break;
+        }
+        int config = (2 << 11) | (frequencyIndex << 7) | (CHANNELS << 3);
+        return new byte[]{(byte) (config >> 8), (byte) config};
     }
 
     private void decode(byte[] frame) {
