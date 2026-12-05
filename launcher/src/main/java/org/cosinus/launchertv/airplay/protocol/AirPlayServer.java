@@ -734,6 +734,23 @@ public final class AirPlayServer {
         private void setup(ControlMessage request, ControlMessage.Response response) throws Exception {
             Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
             Map<String, Object> reply = new LinkedHashMap<>();
+            String timingProtocol = stringValue(body.get("timingProtocol"), "");
+            boolean ptpSession = "PTP".equalsIgnoreCase(timingProtocol);
+            if (ptpSession) {
+                // AirPlay 2 PTP senders use the SETUP response as the first
+                // description of the receiver's clock.  The timestamps are
+                // Android's boot-relative monotonic milliseconds, matching
+                // the sender's clock correlation domain.
+                response.header("X-Apple-RequestReceivedTimestamp",
+                        Long.toString(System.nanoTime() / 1000000L));
+                response.header("X-Apple-ProcessingTime", "1");
+                reply.put("timingPort", 0L);
+                Map<String, Object> peer = timingPeerInfo();
+                reply.put("timingPeerInfo", peer);
+                List<Object> peers = new ArrayList<>();
+                peers.add(peer);
+                reply.put("timingPeerList", peers);
+            }
 
             if (body.get("ekey") instanceof byte[] && body.get("eiv") instanceof byte[]) {
                 if (!fairPlay.isReady()) {
@@ -755,10 +772,12 @@ public final class AirPlayServer {
                         + body.get("timingProtocol") + ", pairing " + (pairingSecret != null));
 
                 int clientTimingPort = (int) longValue(body.get("timingPort"));
-                synchronized (this) {
-                    timingClient = new TimingClient(socket.getInetAddress(), clientTimingPort);
-                    timingClient.start();
-                    reply.put("timingPort", (long) timingClient.localPort());
+                if (!ptpSession) {
+                    synchronized (this) {
+                        timingClient = new TimingClient(socket.getInetAddress(), clientTimingPort);
+                        timingClient.start();
+                        reply.put("timingPort", (long) timingClient.localPort());
+                    }
                 }
                 reply.put("eventPort", (long) eventPort());
                 if (!announcedClient) {
@@ -942,6 +961,27 @@ public final class AirPlayServer {
                 result.put("streams", streams);
             }
             return result;
+        }
+
+        /** Stable PTP peer description for native AirPlay 2 control-first sessions. */
+        private Map<String, Object> timingPeerInfo() {
+            Map<String, Object> peer = new LinkedHashMap<>();
+            peer.put("ID", configuration.pairingIdentifier());
+            peer.put("ClockID", clockIdentifier());
+            peer.put("DeviceType", 1L);
+            List<Object> addresses = new ArrayList<>();
+            addresses.add(socket.getLocalAddress().getHostAddress());
+            peer.put("Addresses", addresses);
+            peer.put("SupportsClockPortMatchingOverride", Boolean.TRUE);
+            return peer;
+        }
+
+        private long clockIdentifier() {
+            long value = 0x4d54474100000000L;
+            for (int i = 0; i < Math.min(4, configuration.deviceIdentifier.length); i++) {
+                value |= (configuration.deviceIdentifier[i] & 0xFFL) << (8 * (3 - i));
+            }
+            return value;
         }
 
         /** Reads a modern nested stream port, falling back to the flat field. */
