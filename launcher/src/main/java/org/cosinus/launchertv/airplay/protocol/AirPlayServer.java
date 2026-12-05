@@ -521,7 +521,10 @@ public final class AirPlayServer {
                 setup(request, response);
             } else if (method.equals("RECORD")) {
                 recorded = true;
-                response.header("Audio-Latency", "11025");
+                // Native AirPlay 2 PTP sessions use the receiver's actual
+                // clock mapping; the legacy profile keeps its historical
+                // 250 ms latency announcement.
+                response.header("Audio-Latency", ptpSession ? "0" : "11025");
                 response.header("Audio-Jack-Status", "connected; type=analog");
             } else if (method.equals("GET_PARAMETER")) {
                 String text = new String(request.body, ASCII);
