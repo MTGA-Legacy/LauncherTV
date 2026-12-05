@@ -160,6 +160,8 @@ public final class AirPlayServer {
         final LegacyPairing pairing;
         final org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay fairPlay =
                 new org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay();
+        final HapPairing hapPairing = new HapPairing(configuration.identitySeed,
+                configuration.pairingIdentifier());
 
         byte[] sessionKey;
         byte[] audioInitializationVector;
@@ -203,6 +205,12 @@ public final class AirPlayServer {
                     response.write(out, request.protocol);
                     if (response.closeAfterSending) {
                         break;
+                    }
+                    byte[][] hapKeys = hapPairing.consumeSessionKeys();
+                    if (hapKeys != null) {
+                        in = new HapFrameInputStream(in, hapKeys[1]);
+                        out = new HapFrameOutputStream(out, hapKeys[0]);
+                        ReceiverLog.i(TAG, remoteAddress + " switched to HAP encrypted control");
                     }
                 }
             } catch (IOException | RuntimeException error) {
@@ -266,17 +274,26 @@ public final class AirPlayServer {
             if (method.equals("GET") && path.startsWith("/info")) {
                 response.body("application/x-apple-binary-plist", BinaryPropertyList.write(info(request)));
             } else if (method.equals("POST") && path.equals("/pair-setup")) {
-                if (request.body.length != 32) {
-                    ReceiverLog.w(TAG, "pair-setup with " + request.body.length + " bytes (PIN pairing is not supported)");
+                if (isHapTlv(request.body)) {
+                    response.body("application/octet-stream", hapPairing.handlePairSetup(request.body));
+                } else {
+                    if (request.body.length != 32) {
+                        ReceiverLog.w(TAG, "pair-setup with " + request.body.length
+                                + " bytes (PIN pairing is not supported)");
+                    }
+                    response.body("application/octet-stream", pairing.pairSetup());
                 }
-                response.body("application/octet-stream", pairing.pairSetup());
             } else if (method.equals("POST") && path.equals("/pair-verify")) {
-                byte[] reply = pairing.pairVerify(request.body);
-                if (request.body.length > 0 && request.body[0] == 0 && !pairing.isVerified()) {
-                    response.status(470, "Connection Authorization Required");
-                    response.closeAfterSending = true;
+                if (isHapTlv(request.body)) {
+                    response.body("application/octet-stream", hapPairing.handlePairVerify(request.body));
+                } else {
+                    byte[] reply = pairing.pairVerify(request.body);
+                    if (request.body.length > 0 && request.body[0] == 0 && !pairing.isVerified()) {
+                        response.status(470, "Connection Authorization Required");
+                        response.closeAfterSending = true;
+                    }
+                    response.body("application/octet-stream", reply);
                 }
-                response.body("application/octet-stream", reply);
             } else if (method.equals("POST") && path.equals("/fp-setup")) {
                 byte[] reply = fairPlay.setup(request.body);
                 if (reply == null) {
@@ -647,6 +664,17 @@ public final class AirPlayServer {
                     timingClient.stop();
                     timingClient = null;
                 }
+            }
+        }
+
+        private boolean isHapTlv(byte[] body) {
+            if (body.length == 0 || body.length == 32) {
+                return false;
+            }
+            try {
+                return HapTlv8.decode(body).containsKey(HapTlv8.STATE);
+            } catch (IllegalArgumentException error) {
+                return false;
             }
         }
     }

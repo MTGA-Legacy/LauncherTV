@@ -13,6 +13,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AAC-ELD、AAC-LC、ALAC、PCM 音频；
 - AirPlay 图片；
 - Legacy Pairing、FairPlay SAP v1 和 AirPlay timing；
+- AirPlay 2 实验性 HAP Pair-Setup/Pair-Verify、HKDF 和 ChaCha20-Poly1305 控制通道；
 - Android `MediaCodec`、`AudioTrack` 硬件/系统解码。
 
 ## API 19 适配
@@ -23,7 +24,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 
 ## 限制
 
-- 这是 AirPlay 1 接收端，不是 AirPlay 2；
+- AirPlay 2 当前只完成 HAP 配对、验证和控制通道加密接缝；媒体通道、持久化配对数据库和真实 Apple 客户端兼容性仍需联调；
 - URL 视频播放依赖电视系统 `MediaPlayer` 的格式、网络和 DRM 能力；
 - FairPlay DRM 内容（例如 Netflix、Apple TV+）不能保证工作；
 - Miracast、Chromecast 和乐播私有协议不属于此实现；

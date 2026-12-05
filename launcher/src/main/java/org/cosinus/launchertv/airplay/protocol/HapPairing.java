@@ -1,0 +1,254 @@
+package org.cosinus.launchertv.airplay.protocol;
+
+import org.bouncycastle.crypto.AsymmetricCipherKeyPair;
+import org.bouncycastle.crypto.agreement.X25519Agreement;
+import org.bouncycastle.crypto.agreement.srp.SRP6Server;
+import org.bouncycastle.crypto.agreement.srp.SRP6StandardGroups;
+import org.bouncycastle.crypto.digests.SHA512Digest;
+import org.bouncycastle.crypto.generators.SRP6VerifierGenerator;
+import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
+import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters;
+import org.bouncycastle.crypto.params.SRP6Group;
+import org.bouncycastle.crypto.params.X25519KeyGenerationParameters;
+import org.bouncycastle.crypto.params.X25519PrivateKeyParameters;
+import org.bouncycastle.crypto.params.X25519PublicKeyParameters;
+import org.bouncycastle.crypto.signers.Ed25519Signer;
+
+import java.math.BigInteger;
+import java.nio.charset.Charset;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/** HAP Pair-Setup and Pair-Verify state machine for AirPlay 2. */
+final class HapPairing {
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+    private static final String USERNAME = "Pair-Setup";
+    private static final String PIN = "3939";
+    private static final SRP6Group GROUP = SRP6StandardGroups.rfc5054_3072;
+    private static final BigInteger N = GROUP.getN();
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static byte[] savedControllerIdentifier;
+    private static byte[] savedControllerPublicKey;
+
+    private final Ed25519PrivateKeyParameters identityPrivate;
+    private final Ed25519PublicKeyParameters identityPublic;
+    private final byte[] pairingIdentifier;
+
+    private SRP6Server srp;
+    private byte[] salt;
+    private byte[] serverB;
+    private byte[] srpKey;
+    private X25519PrivateKeyParameters verifyPrivate;
+    private byte[] verifyClientPublic;
+    private byte[] verifySharedSecret;
+    private byte[] verifyKey;
+    private byte[][] pendingSessionKeys;
+
+    HapPairing(byte[] identitySeed, String pairingIdentifier) {
+        identityPrivate = new Ed25519PrivateKeyParameters(identitySeed, 0);
+        identityPublic = identityPrivate.generatePublicKey();
+        this.pairingIdentifier = pairingIdentifier.getBytes(UTF8);
+    }
+
+    byte[] handlePairSetup(byte[] body) {
+        Map<Integer, byte[]> values = HapTlv8.decode(body);
+        int state = firstByte(values.get(HapTlv8.STATE));
+        try {
+            if (state == 0 || state == 1) {
+                return pairSetupM2();
+            }
+            if (state == 3) {
+                return pairSetupM4(values);
+            }
+            if (state == 5) {
+                return pairSetupM6(values);
+            }
+        } catch (RuntimeException error) {
+            ReceiverLog.w("HapPairing", "Pair-Setup failed", error);
+        }
+        return HapTlv8.withError(Math.max(1, state + 1), 2);
+    }
+
+    byte[] handlePairVerify(byte[] body) {
+        Map<Integer, byte[]> values = HapTlv8.decode(body);
+        int state = firstByte(values.get(HapTlv8.STATE));
+        try {
+            if (state == 1) {
+                return pairVerifyM2(values);
+            }
+            if (state == 3) {
+                return pairVerifyM4(values);
+            }
+        } catch (RuntimeException error) {
+            ReceiverLog.w("HapPairing", "Pair-Verify failed", error);
+        }
+        return HapTlv8.withError(Math.max(1, state + 1), 2);
+    }
+
+    synchronized byte[][] consumeSessionKeys() {
+        byte[][] result = pendingSessionKeys;
+        pendingSessionKeys = null;
+        return result;
+    }
+
+    private byte[] pairSetupM2() {
+        salt = new byte[16];
+        RANDOM.nextBytes(salt);
+        SRP6VerifierGenerator generator = new SRP6VerifierGenerator();
+        generator.init(GROUP, new SHA512Digest());
+        BigInteger verifier = generator.generateVerifier(salt, USERNAME.getBytes(UTF8), PIN.getBytes(UTF8));
+        srp = new SRP6Server();
+        srp.init(GROUP, verifier, new SHA512Digest(), RANDOM);
+        serverB = pad(srp.generateServerCredentials());
+        Map<Integer, byte[]> response = new LinkedHashMap<Integer, byte[]>();
+        response.put(HapTlv8.STATE, new byte[]{2});
+        response.put(HapTlv8.SALT, salt);
+        response.put(HapTlv8.PUBLIC_KEY, serverB);
+        return HapTlv8.encode(response);
+    }
+
+    private byte[] pairSetupM4(Map<Integer, byte[]> values) {
+        if (srp == null || values.get(HapTlv8.PUBLIC_KEY) == null || values.get(HapTlv8.PROOF) == null) {
+            return HapTlv8.withError(4, 2);
+        }
+        BigInteger clientA = new BigInteger(1, values.get(HapTlv8.PUBLIC_KEY));
+        BigInteger shared = srp.calculateSecret(clientA);
+        srpKey = sha512(pad(shared));
+        byte[] expected = sha512(xor(sha512(pad(N)), sha512(pad(GROUP.getG()))),
+                sha512(USERNAME.getBytes(UTF8)), salt, pad(clientA), serverB, srpKey);
+        if (!MessageDigest.isEqual(expected, values.get(HapTlv8.PROOF))) {
+            return HapTlv8.withError(4, 2);
+        }
+        Map<Integer, byte[]> response = new LinkedHashMap<Integer, byte[]>();
+        response.put(HapTlv8.STATE, new byte[]{4});
+        response.put(HapTlv8.PROOF, sha512(pad(clientA), values.get(HapTlv8.PROOF), srpKey));
+        return HapTlv8.encode(response);
+    }
+
+    private byte[] pairSetupM6(Map<Integer, byte[]> values) {
+        if (srpKey == null || values.get(HapTlv8.ENCRYPTED_DATA) == null) {
+            return HapTlv8.withError(6, 2);
+        }
+        byte[] encryptionKey = HapCrypto.hkdf(srpKey, "Pair-Setup-Encrypt-Salt",
+                "Pair-Setup-Encrypt-Info", 32);
+        Map<Integer, byte[]> controller = HapTlv8.decode(HapCrypto.chachaDecrypt(
+                encryptionKey, "PS-Msg05", values.get(HapTlv8.ENCRYPTED_DATA)));
+        byte[] identifier = controller.get(HapTlv8.IDENTIFIER);
+        byte[] publicKey = controller.get(HapTlv8.PUBLIC_KEY);
+        if (identifier == null || publicKey == null || publicKey.length != 32) {
+            return HapTlv8.withError(6, 2);
+        }
+        synchronized (HapPairing.class) {
+            savedControllerIdentifier = identifier.clone();
+            savedControllerPublicKey = publicKey.clone();
+        }
+        byte[] signKey = HapCrypto.hkdf(srpKey, "Pair-Setup-Accessory-Sign-Salt",
+                "Pair-Setup-Accessory-Sign-Info", 32);
+        byte[] signature = sign(HapCrypto.concatenate(signKey, pairingIdentifier, identityPublic.getEncoded()));
+        Map<Integer, byte[]> accessory = new LinkedHashMap<Integer, byte[]>();
+        accessory.put(HapTlv8.IDENTIFIER, pairingIdentifier);
+        accessory.put(HapTlv8.PUBLIC_KEY, identityPublic.getEncoded());
+        accessory.put(HapTlv8.SIGNATURE, signature);
+        Map<Integer, byte[]> response = new LinkedHashMap<Integer, byte[]>();
+        response.put(HapTlv8.STATE, new byte[]{6});
+        response.put(HapTlv8.ENCRYPTED_DATA, HapCrypto.chachaEncrypt(encryptionKey, "PS-Msg06",
+                HapTlv8.encode(accessory)));
+        return HapTlv8.encode(response);
+    }
+
+    private byte[] pairVerifyM2(Map<Integer, byte[]> values) {
+        verifyClientPublic = values.get(HapTlv8.PUBLIC_KEY);
+        if (verifyClientPublic == null || verifyClientPublic.length != 32) {
+            return HapTlv8.withError(2, 2);
+        }
+        AsymmetricCipherKeyPair keyPair = generateX25519();
+        verifyPrivate = (X25519PrivateKeyParameters) keyPair.getPrivate();
+        X25519PublicKeyParameters publicKey = (X25519PublicKeyParameters) keyPair.getPublic();
+        byte[] serverPublic = publicKey.getEncoded();
+        verifySharedSecret = agreement(verifyPrivate, verifyClientPublic);
+        verifyKey = HapCrypto.hkdf(verifySharedSecret, "Pair-Verify-Encrypt-Salt",
+                "Pair-Verify-Encrypt-Info", 32);
+        byte[] message = HapCrypto.concatenate(serverPublic, pairingIdentifier, verifyClientPublic);
+        Map<Integer, byte[]> signed = new LinkedHashMap<Integer, byte[]>();
+        signed.put(HapTlv8.IDENTIFIER, pairingIdentifier);
+        signed.put(HapTlv8.SIGNATURE, sign(message));
+        Map<Integer, byte[]> response = new LinkedHashMap<Integer, byte[]>();
+        response.put(HapTlv8.STATE, new byte[]{2});
+        response.put(HapTlv8.PUBLIC_KEY, serverPublic);
+        response.put(HapTlv8.ENCRYPTED_DATA, HapCrypto.chachaEncrypt(verifyKey, "PV-Msg02",
+                HapTlv8.encode(signed)));
+        return HapTlv8.encode(response);
+    }
+
+    private byte[] pairVerifyM4(Map<Integer, byte[]> values) {
+        if (verifyKey == null || verifyClientPublic == null || verifySharedSecret == null
+                || values.get(HapTlv8.ENCRYPTED_DATA) == null) {
+            return HapTlv8.withError(4, 2);
+        }
+        HapTlv8.decode(HapCrypto.chachaDecrypt(verifyKey, "PV-Msg03",
+                values.get(HapTlv8.ENCRYPTED_DATA)));
+        pendingSessionKeys = new byte[][]{
+                HapCrypto.hkdf(verifySharedSecret, "Control-Salt", "Control-Read-Encryption-Key", 32),
+                HapCrypto.hkdf(verifySharedSecret, "Control-Salt", "Control-Write-Encryption-Key", 32)
+        };
+        return HapTlv8.state(4);
+    }
+
+    private static AsymmetricCipherKeyPair generateX25519() {
+        org.bouncycastle.crypto.generators.X25519KeyPairGenerator generator =
+                new org.bouncycastle.crypto.generators.X25519KeyPairGenerator();
+        generator.init(new X25519KeyGenerationParameters(RANDOM));
+        return generator.generateKeyPair();
+    }
+
+    private static byte[] agreement(X25519PrivateKeyParameters privateKey, byte[] publicKey) {
+        X25519Agreement agreement = new X25519Agreement();
+        agreement.init(privateKey);
+        byte[] result = new byte[agreement.getAgreementSize()];
+        agreement.calculateAgreement(new X25519PublicKeyParameters(publicKey, 0), result, 0);
+        return result;
+    }
+
+    private byte[] sign(byte[] message) {
+        Ed25519Signer signer = new Ed25519Signer();
+        signer.init(true, identityPrivate);
+        signer.update(message, 0, message.length);
+        return signer.generateSignature();
+    }
+
+    private static int firstByte(byte[] value) {
+        return value == null || value.length == 0 ? 0 : value[0] & 0xff;
+    }
+
+    private static byte[] pad(BigInteger value) {
+        byte[] source = value.toByteArray();
+        int length = (N.bitLength() + 7) / 8;
+        byte[] result = new byte[length];
+        int sourceOffset = Math.max(0, source.length - length);
+        int copyLength = Math.min(length, source.length);
+        System.arraycopy(source, sourceOffset, result, length - copyLength, copyLength);
+        return result;
+    }
+
+    private static byte[] sha512(byte[]... values) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-512");
+            for (byte[] value : values) {
+                digest.update(value);
+            }
+            return digest.digest();
+        } catch (Exception error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private static byte[] xor(byte[] first, byte[] second) {
+        byte[] result = new byte[Math.min(first.length, second.length)];
+        for (int index = 0; index < result.length; index++) {
+            result[index] = (byte) (first[index] ^ second[index]);
+        }
+        return result;
+    }
+}

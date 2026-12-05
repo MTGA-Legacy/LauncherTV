@@ -102,6 +102,17 @@ public final class LegacyPairing {
         return sharedSecret;
     }
 
+    /** Returns HAP control keys after a verified AirPlay 2 transient handshake. */
+    public byte[][] hapSessionKeys() {
+        if (!verified || sharedSecret == null) {
+            return null;
+        }
+        return new byte[][]{
+                HapCrypto.hkdf(sharedSecret, "Control-Salt", "Control-Read-Encryption-Key", 32),
+                HapCrypto.hkdf(sharedSecret, "Control-Salt", "Control-Write-Encryption-Key", 32)
+        };
+    }
+
     private Cipher createCipher() throws Exception {
         byte[] key = sha512Prefix("Pair-Verify-AES-Key", sharedSecret);
         byte[] iv = sha512Prefix("Pair-Verify-AES-IV", sharedSecret);
