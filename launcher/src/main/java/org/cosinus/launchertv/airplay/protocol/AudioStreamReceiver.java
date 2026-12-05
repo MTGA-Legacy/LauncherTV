@@ -44,6 +44,7 @@ final class AudioStreamReceiver {
     private long resendsRequested;
     private long packetsReceived;
     private long lastReport;
+    private long lastPtpAnnounceLogNanos;
 
     AudioStreamReceiver(MediaKeys.AudioDecryptor decryptor, ReceiverListener listener,
                         InetAddress clientAddress, int clientControlPort, int reorderWindow) throws IOException {
@@ -139,9 +140,12 @@ final class AudioStreamReceiver {
             if (length < 12) {
                 continue;
             }
-            int type = buffer[1] & 0x7F;
+            int packetType = buffer[1] & 0xFF;
+            int type = packetType & 0x7F;
             if (control) {
-                if (type == 0x56 && length >= 16) {
+                if (packetType == 0xD7) {
+                    receivePtpAnnounce(buffer, length);
+                } else if (type == 0x56 && length >= 16) {
                     // Resent packet: the original RTP packet follows a 4-byte header.
                     enqueue(buffer, 4, length - 4);
                 }
@@ -153,6 +157,43 @@ final class AudioStreamReceiver {
                 enqueue(buffer, 0, length);
             }
         }
+    }
+
+    /** Reads the AirPlay PTP time announcement for clock diagnostics. */
+    private void receivePtpAnnounce(byte[] packet, int length) {
+        if (length < 28 || ((packet[0] & 0xC0) != 0x80)) {
+            return;
+        }
+        int packetWords = (((packet[2] & 0xFF) << 8) | (packet[3] & 0xFF)) + 1;
+        if (packetWords * 4 != 28) {
+            return;
+        }
+
+        long senderRtpTimestamp = readUnsignedInt(packet, 4);
+        long senderPtpNanos = readLong(packet, 8);
+        long playAtRtpTimestamp = readUnsignedInt(packet, 16);
+        long now = System.nanoTime();
+        if (lastPtpAnnounceLogNanos == 0 || now - lastPtpAnnounceLogNanos >= 5000000000L) {
+            lastPtpAnnounceLogNanos = now;
+            ReceiverLog.i(TAG, "AirPlay PTP announce: senderRtp=" + senderRtpTimestamp
+                    + " ptpNanos=" + senderPtpNanos + " playAtRtp=" + playAtRtpTimestamp
+                    + " clockIdentity=" + ReceiverLog.hex(packet, 20, 8));
+        }
+    }
+
+    private static long readUnsignedInt(byte[] data, int offset) {
+        return ((data[offset] & 0xFFL) << 24)
+                | ((data[offset + 1] & 0xFFL) << 16)
+                | ((data[offset + 2] & 0xFFL) << 8)
+                | (data[offset + 3] & 0xFFL);
+    }
+
+    private static long readLong(byte[] data, int offset) {
+        long value = 0;
+        for (int i = 0; i < 8; i++) {
+            value = (value << 8) | (data[offset + i] & 0xFFL);
+        }
+        return value;
     }
 
     private synchronized void enqueue(byte[] packet, int offset, int length) {

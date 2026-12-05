@@ -19,20 +19,21 @@
 | 后续响应头 | 每个 HTTP/RTSP 响应统一添加 | 发送端可从初始 `/info` 和后续 `/feedback` 响应读取时钟校准值 |
 | `timingPeerInfo.ClockID` | 已返回 | 生成稳定本地 ID |
 | `timingPeerInfo.ClockPorts` | 当前未返回 | 字段是 `{peer ID: PTP port number}`；公开实现将它解释为本设备面向该 peer 使用的 PTP 逻辑端口号，示例值有 `32787`。它不是 UDP 319/320。当前接收端没有可通告的 gPTP PortIdentity，因此继续省略，不伪造端口值 |
-| RTCP `0xD7` | `AudioStreamReceiver` 把类型按 `0x7f` 掩码后忽略非重传包 | PTP announce 的原始包型是 `0xD7`，其长度字段应为 6（总长 28）；当前代码没有读取 clock identity 或发送端 RTP/PTP 对照 |
+| RTCP `0xD7` | `AudioStreamReceiver` 按原始包型识别，并校验版本及 28 字节包长；每 5 秒记录一次 RTP/PTP 时间和 Clock Identity | 字段偏移与 openairplay 解析一致；当前仅用于识别和诊断，尚未作为本地播放时钟映射 |
 | `SETRATEANCHORTIME` | 保存 network time 与 ID，但把 `rtpTime` 锚定到收到 RTSP 消息的本机时刻 | 忽略了发送端给出的 `networkTimeSecs/networkTimeFrac`，不能处理提前下发的播放锚点或时间轴重校准 |
 
-当前代码位置：`AirPlayServer.Connection.run()` 记录请求读取完成后的单调毫秒并给响应加实际处理耗时；`timingPeerInfo()` 返回 ClockID 但没有 ClockPorts；`AudioStreamReceiver.receive()` 当前只处理 `0x56` 重传响应。
+当前代码位置：`AirPlayServer.Connection.run()` 记录请求读取完成后的单调毫秒并给响应加实际处理耗时；`timingPeerInfo()` 返回 ClockID 但没有 ClockPorts；`AudioStreamReceiver.receive()` 识别 `0xD7` 时间通知和 `0x56` 重传响应。
 
 ## 已完成调整
 
 1. 所有 HTTP/RTSP 响应都返回接收端单调毫秒时间和实际处理耗时，包括 PTP 协商前的 `/info`。
 2. `ClockPorts` 继续省略。参考资料已说明它是 PTP 逻辑端口映射，但当前接收端没有运行对应的 gPTP 时序端口，不能虚构一个值。
+3. `0xD7` announce 现已按 RTCP 版本、长度和字段位置识别，并周期性输出诊断日志；解析结果暂未参与排程。
 
 ## 后续实施路径
 
 1. `SETRATEANCHORTIME` 的定义是：某个 PTP timeline 上的 network time 对应要播放的 RTP 时间。必须先有从该 timeline 到本机 monotonic 时钟的有效映射，才能把它转换成 AudioTrack 的目标时间；当前代码仍将 RTP 锚点设为收到控制消息时的本机时刻。
-2. 公开 receiver 实现识别 RTCP `0xD7` 的 PTP announce，但本项目尚未读取包中的远端 RTP/PTP 对照和 Clock Identity。补充解析后，也只有在时钟映射有效时才能据此排程。
+2. 完成发送端 PTP timeline 到本机 monotonic 时钟的有效偏移测量，再把 `0xD7` 与 `SETRATEANCHORTIME` 时间锚点接入播放排程。公开参考实现没有证明可仅凭这两类字段推导该偏移。
 3. 只有实现 gPTP 时序与 PortIdentity 后，才加入 `ClockPorts`；不要把 UDP 319/320 填入该 plist 字段。
 
 以上后续工作是依据开源实现字段推导的实施路径，不是 Apple 官方规范。完整 PTP 同步仍需真实 Apple 发送端与 Android 4.4 设备联调。
