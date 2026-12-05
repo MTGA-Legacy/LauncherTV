@@ -310,6 +310,13 @@ public final class AirPlayServer {
         boolean announcedClient;
         boolean recorded;
         boolean ptpSession;
+        /** Last sender supplied PTP peer list (array for SETPEERS or dictionaries for SETPEERSX). */
+        Object timingPeers;
+        long anchorRate;
+        long anchorRtpTime;
+        long anchorNetworkTimeSeconds;
+        long anchorNetworkTimeFraction;
+        long anchorNetworkTimeId;
         volatile boolean closed;
 
         Connection(Socket socket) {
@@ -459,7 +466,14 @@ public final class AirPlayServer {
                 }
             } else if (method.equals("OPTIONS")) {
                 response.header("Public", "SETUP, RECORD, FLUSH, FLUSHBUFFERED, TEARDOWN, OPTIONS, "
-                        + "GET_PARAMETER, SET_PARAMETER, SETMAGICCOOKIE");
+                        + "GET_PARAMETER, SET_PARAMETER, SETPEERS, SETPEERSX, SETRATEANCHORTIME, "
+                        + "SETMAGICCOOKIE");
+            } else if (method.equals("SETPEERS")) {
+                handleSetPeers(request, false);
+            } else if (method.equals("SETPEERSX")) {
+                handleSetPeers(request, true);
+            } else if (method.equals("SETRATEANCHORTIME")) {
+                handleSetRateAnchorTime(request);
             } else if (method.equals("SETUP")) {
                 setup(request, response);
             } else if (method.equals("RECORD")) {
@@ -600,6 +614,61 @@ public final class AirPlayServer {
             } catch (Exception ignored) {
                 ReceiverLog.w(TAG, "Bad AirPlay scrub parameter: " + text);
             }
+        }
+
+        /**
+         * Stores the sender's current PTP peer view.  The peer list is advisory for this
+         * receiver: the media sockets already use the sender supplied ports, while retaining
+         * the plist lets a later SETUP keep the same clock identity and makes reconnects
+         * observable in the log.
+         */
+        private void handleSetPeers(ControlMessage request, boolean extended) {
+            if (request.body.length == 0) {
+                return;
+            }
+            try {
+                Object value = BinaryPropertyList.parse(request.body);
+                synchronized (this) {
+                    timingPeers = value;
+                }
+                ReceiverLog.i(TAG, "AirPlay " + (extended ? "SETPEERSX" : "SETPEERS")
+                        + " received " + describePeerValue(value));
+            } catch (RuntimeException error) {
+                ReceiverLog.w(TAG, "Ignoring malformed AirPlay "
+                        + (extended ? "SETPEERSX" : "SETPEERS") + " body", error);
+            }
+        }
+
+        /** Applies the PTP rate/anchor metadata used by buffered AirPlay 2 senders. */
+        private void handleSetRateAnchorTime(ControlMessage request) {
+            if (request.body.length == 0) {
+                return;
+            }
+            try {
+                Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
+                synchronized (this) {
+                    anchorRate = longValue(body.get("rate"));
+                    anchorRtpTime = longValue(body.get("rtpTime"));
+                    anchorNetworkTimeSeconds = longValue(body.get("networkTimeSecs"));
+                    anchorNetworkTimeFraction = longValue(body.get("networkTimeFrac"));
+                    anchorNetworkTimeId = longValue(body.get("networkTimeId"));
+                }
+                ReceiverLog.i(TAG, "AirPlay SETRATEANCHORTIME rate=" + anchorRate
+                        + " rtpTime=" + anchorRtpTime + " networkTime="
+                        + anchorNetworkTimeSeconds + "." + anchorNetworkTimeFraction);
+            } catch (RuntimeException error) {
+                ReceiverLog.w(TAG, "Ignoring malformed AirPlay SETRATEANCHORTIME body", error);
+            }
+        }
+
+        private String describePeerValue(Object value) {
+            if (value instanceof List) {
+                return "peers=" + ((List<?>) value).size();
+            }
+            if (value instanceof Map) {
+                return "peer=" + ((Map<?, ?>) value).keySet();
+            }
+            return "value=" + String.valueOf(value);
         }
 
         private void handleEvent(ControlMessage request) {

@@ -9,6 +9,7 @@
 3. **`SETUP` 是两阶段。** 第一阶段返回 `eventPort`/timing 信息；第二阶段请求 `streams`，服务端返回 data/control ports 和 stream ID。不能只依赖第一阶段的 `ekey/eiv` 判断 AirPlay 2 音频是否可用。
 4. **`RECORD` 与 event channel 是独立步骤。** 常见顺序为：`GET /info` → 配对 → `SETUP` phase 1 → `SETUP` phase 2 → `RECORD` → 周期性 `/feedback` → `SET_PARAMETER`/`FLUSH` → `TEARDOWN`。Phase 1 的 `eventPort` 是发送端连接接收端事件 TCP 端口的地址；仅返回 `101 /reverse` 而不监听/维持 event socket，可能导致新客户端在约几十秒后断开。配对后的 event socket 使用 `Events-Salt` 派生的 HomeKit 帧密钥，并要求对每个 RTSP 请求返回 200。
 5. **瞬时配对的音频密钥长度要截断到 32 字节。** transient Pair-Setup 的 SRP `K` 是 64 字节，控制通道 HKDF 可以使用完整 `K`，但 ChaCha20-Poly1305 音频 key 需要使用 `K` 的前 32 字节；持久 pair-verify 的 X25519 secret 已是 32 字节。
+6. **控制面会在媒体建立后更新 PTP peer 与播放锚点。** `SETPEERS` 携带地址数组，`SETPEERSX` 携带带时钟 ID/端口的扩展 peer 字典，`SETRATEANCHORTIME` 携带 rate、RTP 时间和网络时间锚点。公开接收端通常先记录这些值，再由媒体时钟层使用；即使接收端暂时不做 PTP 重排，也应解析并返回 200，避免发送端把控制连接判为不兼容。
 
 ## 关键字段与流程
 
@@ -83,7 +84,8 @@ AAD = header[4:12]         # timestamp(4) + SSRC(4)
 1. 在 binary plist `SETUP` 解析中优先读取 `streams[].shk`、`streams[].shiv`；存在 `streams` 时不要因为缺少 `ekey/eiv` 直接返回“未建立会话”。
 2. 为 `type=96/103` 增加 ChaCha20-Poly1305 RTP 解密分支；保留现有 AES-CBC 分支，并按 key 长度区分路径。
 3. 增加每个 AirPlay RTSP 连接的 `recorded` 状态和 `Events-Salt` 加密 event socket 生命周期，再接入 native AP2 audio。
-4. 先用离线 packet fixture 覆盖 RTP 拆包、AAD、nonce、tag 边界；GitHub Actions 只证明编译/静态检查，真实 Apple 客户端兼容性仍需目标电视联调。
+4. 控制连接增加 `SETPEERS`、`SETPEERSX` 和 `SETRATEANCHORTIME` 的最小兼容处理：保存当前连接的 peer/anchor 状态并记录摘要，媒体数据路径不被改变。
+5. 先用离线 packet fixture 覆盖 RTP 拆包、AAD、nonce、tag 边界；GitHub Actions 只证明编译/静态检查，真实 Apple 客户端兼容性仍需目标电视联调。
 
 ## 参考来源
 
