@@ -135,4 +135,21 @@ public final class ControlMessage {
             out.flush();
         }
     }
+
+    /** Writes an RTSP/HTTP request for the bidirectional AirPlay event channel. */
+    public static void writeRequest(OutputStream out, String method, String path, String protocol,
+            Map<String, String> headers, byte[] content) throws IOException {
+        byte[] body = content == null ? new byte[0] : content;
+        StringBuilder head = new StringBuilder();
+        head.append(method).append(' ').append(path).append(' ').append(protocol).append("\r\n");
+        if (headers != null) {
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                head.append(entry.getKey()).append(": ").append(entry.getValue()).append("\r\n");
+            }
+        }
+        head.append("Content-Length: ").append(body.length).append("\r\n\r\n");
+        out.write(head.toString().getBytes(ASCII));
+        out.write(body);
+        out.flush();
+    }
 }

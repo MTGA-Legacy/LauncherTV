@@ -164,10 +164,16 @@ public final class AirPlayServer {
             byte[][] keys = owner.hapPairing.eventSessionKeys();
             InputStream in = keys == null ? rawIn : new HapFrameInputStream(rawIn, keys[1]);
             OutputStream out = keys == null ? rawOut : new HapFrameOutputStream(rawOut, keys[0]);
+            sendEventInfo(out, owner);
             while (running && owner.ownsEventSocket(socket)) {
                 ControlMessage request = ControlMessage.read(in);
                 if (request == null) {
                     break;
+                }
+                // The peer's reply to our unsolicited updateInfo request is a
+                // response line, not another event command.
+                if (request.method.startsWith("RTSP/") || request.method.startsWith("HTTP/")) {
+                    continue;
                 }
                 ReceiverLog.i(TAG, "AirPlay event " + request.method + " " + request.path);
                 owner.handleEvent(request);
@@ -194,6 +200,17 @@ public final class AirPlayServer {
             } catch (IOException ignored) {
             }
         }
+    }
+
+    private void sendEventInfo(OutputStream out, Connection owner) throws IOException {
+        Map<String, Object> command = new LinkedHashMap<>();
+        command.put("type", "updateInfo");
+        command.put("value", owner.receiverInfo(true));
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("CSeq", "1");
+        headers.put("Content-Type", "application/x-apple-binary-plist");
+        ControlMessage.writeRequest(out, "POST", "/command", "RTSP/1.0", headers,
+                BinaryPropertyList.write(command));
     }
 
     private synchronized int eventPort() {

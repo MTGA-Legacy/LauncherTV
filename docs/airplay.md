@@ -14,6 +14,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 图片；
 - Legacy Pairing、FairPlay SAP v1 和 AirPlay timing；
 - AirPlay 2 实验性 HAP Pair-Setup/Pair-Verify、HKDF 和 ChaCha20-Poly1305 控制通道；
+- AirPlay 2 HAP 镜像视频 ChaCha20-Poly1305（128 字节视频头作为 AAD、逐帧 nonce）和旧 AES-CTR 兼容路径；
 - Android `MediaCodec`、`AudioTrack` 硬件/系统解码。
 
 ## API 19 适配
@@ -31,6 +32,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 能力声明现在打开已实现的 buffered audio、PTP timing 和现代 `streamConnections`；HEVC 与 RFC2198 冗余仍关闭，避免发送端选择当前渲染器尚未完整覆盖的路径；
 - AirPlay 2 每个 HTTP/RTSP 响应都会带接收端单调时钟时间和实际处理耗时；音频控制通道会解析 `0xD7` PTP announce，并在时钟身份匹配且样本新鲜时把 `SETRATEANCHORTIME` 的 network time 估算到本机播放时刻，否则回退到收到命令时的本机锚点；该单向估算仍有网络延迟误差；
 - AirPlay 2 加密事件通道按 RTSP 会话持有并随会话关闭，`play`/`paus` 会控制原生音频播放，`stop` 会结束当前镜像和音频接收流；`spos` 目前只控制 URL 视频，原生音频 seek 尚未接入；
+- AirPlay 2 事件通道建立后会主动发送一次 `updateInfo`，并接受发送端后续的事件命令；镜像视频数据端口支持同一会话断线重连；
 - 原生 AirPlay 音量设置会同步到 `GET_PARAMETER` 查询响应，发送端读取时不会再看到固定的最大音量；
 - AirPlay realtime `FLUSH` 会读取 `RTP-Info` 中的 `seq`，从发送端指定的新帧序号恢复接收，避免把跳转前的迟到数据送入解码器；
 - AirPlay 音频控制口同时识别 AirPlay 1 的 20 字节 NTP `0xD4` sync 和 AirPlay 2 的 28 字节 PTP `0xD7` sync；已有 timing exchange 可用时，会用发送端 NTP 偏移细化 RTP 播放锚点；没有新鲜偏移时仍回退到本机到达时间；
