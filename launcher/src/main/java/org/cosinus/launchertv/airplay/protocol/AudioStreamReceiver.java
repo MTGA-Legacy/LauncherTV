@@ -189,37 +189,9 @@ final class AudioStreamReceiver {
             System.arraycopy(packet, offset + 12 + payloadLength, tag, 0, tag.length);
             System.arraycopy(packet, offset + 12 + payloadLength + tag.length, nonce, 0, nonce.length);
         }
-        int redundantBytes = 0;
-        int payloadOffset = offset + 12;
-        if ((packet[offset + 1] & 0x7f) == 0x61) {
-            int headerOffset = payloadOffset;
-            int remainingHeaders = payloadLength;
-            while (remainingHeaders > 0) {
-                int first = packet[headerOffset] & 0xff;
-                if ((first & 0x80) == 0) {
-                    headerOffset += 1;
-                    remainingHeaders -= 1;
-                    break;
-                }
-                if (remainingHeaders < 4) {
-                    return;
-                }
-                int blockLength = ((packet[headerOffset + 2] & 0x03) << 8)
-                        | (packet[headerOffset + 3] & 0xff);
-                redundantBytes += blockLength;
-                headerOffset += 4;
-                remainingHeaders -= 4;
-            }
-            if (remainingHeaders < 0 || headerOffset > payloadOffset + payloadLength
-                    || redundantBytes > payloadLength - (headerOffset - payloadOffset)) {
-                return;
-            }
-            payloadOffset = headerOffset;
-            payloadLength -= headerOffset - (offset + 12);
-        }
         byte[] payload = new byte[payloadLength];
-        System.arraycopy(packet, payloadOffset, payload, 0, payload.length);
-        slots[slot] = new Packet(payload, tag, nonce, aad, redundantBytes);
+        System.arraycopy(packet, offset + 12, payload, 0, payload.length);
+        slots[slot] = new Packet(payload, tag, nonce, aad, (packet[offset + 1] & 0x7f) == 0x61);
         slotSequence[slot] = sequence;
         slotTimestamp[slot] = timestamp;
         if ((short) (sequence - highestSequence) > 0) {
@@ -308,12 +280,36 @@ final class AudioStreamReceiver {
             ReceiverLog.e(TAG, "Audio decryption failed", error);
             return;
         }
-        if (packet.redundantBytes > 0) {
-            if (packet.redundantBytes >= payload.length) {
+        if (packet.redundant) {
+            int payloadOffset = 0;
+            int redundantBytes = 0;
+            int remainingHeaders = payload.length;
+            while (remainingHeaders > 0) {
+                int first = payload[payloadOffset] & 0xff;
+                if ((first & 0x80) == 0) {
+                    payloadOffset += 1;
+                    remainingHeaders -= 1;
+                    break;
+                }
+                if (remainingHeaders < 4) {
+                    return;
+                }
+                int blockLength = ((payload[payloadOffset + 2] & 0x03) << 8)
+                        | (payload[payloadOffset + 3] & 0xff);
+                redundantBytes += blockLength;
+                payloadOffset += 4;
+                remainingHeaders -= 4;
+            }
+            if (remainingHeaders < 0 || payloadOffset > payload.length
+                    || redundantBytes > payload.length - payloadOffset) {
                 return;
             }
-            byte[] current = new byte[payload.length - packet.redundantBytes];
-            System.arraycopy(payload, packet.redundantBytes, current, 0, current.length);
+            redundantBytes += payloadOffset;
+            if (redundantBytes >= payload.length) {
+                return;
+            }
+            byte[] current = new byte[payload.length - redundantBytes];
+            System.arraycopy(payload, redundantBytes, current, 0, current.length);
             payload = current;
         }
         packetsDelivered++;
@@ -333,14 +329,14 @@ final class AudioStreamReceiver {
         final byte[] tag;
         final byte[] nonce;
         final byte[] aad;
-        final int redundantBytes;
+        final boolean redundant;
 
-        Packet(byte[] payload, byte[] tag, byte[] nonce, byte[] aad, int redundantBytes) {
+        Packet(byte[] payload, byte[] tag, byte[] nonce, byte[] aad, boolean redundant) {
             this.payload = payload;
             this.tag = tag;
             this.nonce = nonce;
             this.aad = aad;
-            this.redundantBytes = redundantBytes;
+            this.redundant = redundant;
         }
     }
 }
