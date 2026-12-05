@@ -135,9 +135,6 @@ final class AudioRenderer {
     void setPlaying(boolean playing) {
         boolean wasPaused = paused;
         paused = !playing;
-        if (playing) {
-            awaitingTimelineAnchor = false;
-        }
         if (!wasPaused && paused) {
             queue.clear();
         }
