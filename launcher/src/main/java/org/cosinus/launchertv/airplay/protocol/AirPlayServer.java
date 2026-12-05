@@ -257,9 +257,12 @@ public final class AirPlayServer {
         }
     }
 
-    private synchronized void claimStreaming(Connection connection) {
-        Connection previous = streamingConnection;
-        streamingConnection = connection;
+    private void claimStreaming(Connection connection) {
+        Connection previous;
+        synchronized (this) {
+            previous = streamingConnection;
+            streamingConnection = connection;
+        }
         if (previous != null && previous != connection) {
             ReceiverLog.i(TAG, "New client takes over from " + previous.remoteAddress);
             previous.stopStreams();
@@ -1184,9 +1187,10 @@ public final class AirPlayServer {
                     streams.add(stream);
                 }
             }
-            if (!streams.isEmpty()) {
-                result.put("streams", streams);
-            }
+            // AirPlay feedback is a stream inventory. The empty inventory is
+            // still significant and must be encoded as {streams: []}; an empty
+            // plist dictionary makes some senders treat the session as stale.
+            result.put("streams", streams);
             return result;
         }
 
@@ -1397,7 +1401,9 @@ public final class AirPlayServer {
         }
 
         private void teardown(ControlMessage request) {
-            Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
+            Map<String, Object> body = request.body.length == 0
+                    ? new LinkedHashMap<String, Object>()
+                    : BinaryPropertyList.parseDictionary(request.body);
             Object streams = body.get("streams");
             boolean teardownAudio = false;
             boolean teardownVideo = false;
