@@ -22,7 +22,7 @@ public interface ReceiverListener {
     /**
      * An audio stream started.
      *
-     * @param compressionType AirPlay "ct": 1 PCM, 2 ALAC, 4 AAC-LC, 8 AAC-ELD
+     * @param compressionType AirPlay "ct": 1 PCM, 2 ALAC, 3/4 AAC-LC, 8 AAC-ELD
      * @param samplesPerFrame AirPlay "spf"
      * @param screenAudio     true when the audio accompanies screen mirroring
      */

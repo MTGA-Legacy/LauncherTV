@@ -7,7 +7,7 @@
 1. **Phase 2 `SETUP` 的 `streams[]` 才是原生 AirPlay 2 音频密钥入口。** 每个 stream 通常包含 `type`、`ct`、`audioFormat`、`spf`、`shk`、`shiv`、`controlPort` 等字段。`shk` 是 RTP 音频共享密钥；`shiv` 在 realtime 流中作为 AES-CBC IV 使用。公开 Python 接收端直接读取 `stream["shk"]`，并在 realtime 流读取 `stream["shiv"]`。
 2. **AirPlay 2 RTP 音频存在 ChaCha20-Poly1305 路径。** 公开接收端把 RTP 负载拆为 `RTP header (12)`、加密 payload、16 字节 tag、8 字节 nonce；AAD 为 RTP timestamp 与 SSRC（8 字节）。`shk` 直接作为 ChaCha20-Poly1305 key，传输 nonce 为 8 字节，解密库内部补成 12 字节 nonce。旧 AirPlay 1 的 AES-CBC (`ekey/eiv`) 仍需保留。
 3. **`SETUP` 是两阶段。** 第一阶段返回 `eventPort`/timing 信息；第二阶段请求 `streams`，服务端返回 data/control ports 和 stream ID。不能只依赖第一阶段的 `ekey/eiv` 判断 AirPlay 2 音频是否可用。
-4. **`RECORD` 与 event channel 是独立步骤。** 常见顺序为：`GET /info` → 配对 → `SETUP` phase 1 → `SETUP` phase 2 → `RECORD` → 周期性 `/feedback` → `SET_PARAMETER`/`FLUSH` → `TEARDOWN`。Phase 1 的 `eventPort` 是发送端连接接收端事件 TCP 端口的地址；仅返回 `101 /reverse` 而不监听/维持 event socket，可能导致新客户端在约几十秒后断开。
+4. **`RECORD` 与 event channel 是独立步骤。** 常见顺序为：`GET /info` → 配对 → `SETUP` phase 1 → `SETUP` phase 2 → `RECORD` → 周期性 `/feedback` → `SET_PARAMETER`/`FLUSH` → `TEARDOWN`。Phase 1 的 `eventPort` 是发送端连接接收端事件 TCP 端口的地址；仅返回 `101 /reverse` 而不监听/维持 event socket，可能导致新客户端在约几十秒后断开。配对后的 event socket 使用 `Events-Salt` 派生的 HomeKit 帧密钥，并要求对每个 RTSP 请求返回 200。
 5. **瞬时配对的音频密钥长度要截断到 32 字节。** transient Pair-Setup 的 SRP `K` 是 64 字节，控制通道 HKDF 可以使用完整 `K`，但 ChaCha20-Poly1305 音频 key 需要使用 `K` 的前 32 字节；持久 pair-verify 的 X25519 secret 已是 32 字节。
 
 ## 关键字段与流程
@@ -82,7 +82,7 @@ AAD = header[4:12]         # timestamp(4) + SSRC(4)
 
 1. 在 binary plist `SETUP` 解析中优先读取 `streams[].shk`、`streams[].shiv`；存在 `streams` 时不要因为缺少 `ekey/eiv` 直接返回“未建立会话”。
 2. 为 `type=96/103` 增加 ChaCha20-Poly1305 RTP 解密分支；保留现有 AES-CBC 分支，并按 key 长度区分路径。
-3. 增加每个 AirPlay RTSP 连接的 `recorded` 状态和最小 event socket 生命周期，再接入 native AP2 audio。
+3. 增加每个 AirPlay RTSP 连接的 `recorded` 状态和 `Events-Salt` 加密 event socket 生命周期，再接入 native AP2 audio。
 4. 先用离线 packet fixture 覆盖 RTP 拆包、AAD、nonce、tag 边界；GitHub Actions 只证明编译/静态检查，真实 Apple 客户端兼容性仍需目标电视联调。
 
 ## 参考来源

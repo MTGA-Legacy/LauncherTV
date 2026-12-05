@@ -116,6 +116,21 @@ final class HapPairing {
         return transientPairing && srpKey != null ? srpKey.clone() : null;
     }
 
+    /** Event channel keys use the same pair-verify secret with the Events HKDF labels. */
+    synchronized byte[][] eventSessionKeys() {
+        byte[] secret = verifySharedSecret;
+        if (secret == null && transientPairing) {
+            secret = srpKey;
+        }
+        if (secret == null) {
+            return null;
+        }
+        return new byte[][]{
+                HapCrypto.hkdf(secret, "Events-Salt", "Events-Read-Encryption-Key", 32),
+                HapCrypto.hkdf(secret, "Events-Salt", "Events-Write-Encryption-Key", 32)
+        };
+    }
+
     private byte[] pairSetupM2() {
         salt = new byte[16];
         RANDOM.nextBytes(salt);

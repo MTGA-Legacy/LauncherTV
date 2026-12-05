@@ -125,7 +125,8 @@ public final class AirPlayServer {
         while (running) {
             Socket socket = null;
             try {
-                socket = eventServerSocket.accept();
+                final Socket acceptedSocket = eventServerSocket.accept();
+                socket = acceptedSocket;
                 synchronized (this) {
                     if (eventSocket != null) {
                         try {
@@ -135,18 +136,18 @@ public final class AirPlayServer {
                     }
                     eventSocket = socket;
                 }
-                socket.setSoTimeout(1000);
-                InputStream in = new BufferedInputStream(socket.getInputStream());
-                byte[] buffer = new byte[1024];
-                while (running && socket == eventSocket) {
-                    try {
-                        if (in.read(buffer) < 0) {
-                            break;
-                        }
-                    } catch (java.net.SocketTimeoutException timeout) {
-                        // Keep the event channel alive while waiting for the sender.
-                    }
+                final Connection owner;
+                synchronized (this) {
+                    owner = streamingConnection;
                 }
+                Thread eventThread = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        serveEventSocket(acceptedSocket, owner);
+                    }
+                }, "AirPlayEventConnection");
+                eventThread.start();
+                socket = null;
             } catch (IOException error) {
                 if (running) {
                     ReceiverLog.w(TAG, "AirPlay event channel failed", error);
@@ -163,6 +164,44 @@ public final class AirPlayServer {
                     } catch (IOException ignored) {
                     }
                 }
+            }
+        }
+    }
+
+    private void serveEventSocket(Socket socket, Connection owner) {
+        try {
+            InputStream rawIn = new BufferedInputStream(socket.getInputStream());
+            OutputStream rawOut = new BufferedOutputStream(socket.getOutputStream());
+            byte[][] keys = owner == null ? null : owner.hapPairing.eventSessionKeys();
+            InputStream in = keys == null ? rawIn : new HapFrameInputStream(rawIn, keys[1]);
+            OutputStream out = keys == null ? rawOut : new HapFrameOutputStream(rawOut, keys[0]);
+            while (running && socket == eventSocket) {
+                ControlMessage request = ControlMessage.read(in);
+                if (request == null) {
+                    break;
+                }
+                ReceiverLog.i(TAG, "AirPlay event " + request.method + " " + request.path);
+                ControlMessage.Response response = new ControlMessage.Response();
+                response.header("Server", "AirTunes/" + ReceiverConfiguration.SOURCE_VERSION);
+                String cseq = request.header("CSeq");
+                if (cseq != null) {
+                    response.header("CSeq", cseq);
+                }
+                response.write(out, request.protocol);
+            }
+        } catch (IOException | RuntimeException error) {
+            if (running) {
+                ReceiverLog.i(TAG, "AirPlay event connection ended: " + error);
+            }
+        } finally {
+            synchronized (this) {
+                if (eventSocket == socket) {
+                    eventSocket = null;
+                }
+            }
+            try {
+                socket.close();
+            } catch (IOException ignored) {
             }
         }
     }

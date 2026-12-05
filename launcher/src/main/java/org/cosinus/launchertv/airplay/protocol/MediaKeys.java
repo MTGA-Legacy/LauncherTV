@@ -162,7 +162,8 @@ public final class MediaKeys {
             System.arraycopy(data, offset, encrypted, 0, length);
             System.arraycopy(tag, 0, encrypted, length, tag.length);
             ChaCha20Poly1305 aead = new ChaCha20Poly1305();
-            aead.init(false, new AEADParameters(new KeyParameter(key.getEncoded()), 128, nonce, aad));
+            aead.init(false, new AEADParameters(new KeyParameter(key.getEncoded()), 128,
+                    audioNonce(nonce), aad));
             byte[] plain = new byte[aead.getOutputSize(encrypted.length)];
             int count = aead.processBytes(encrypted, 0, encrypted.length, plain, 0);
             count += aead.doFinal(plain, count);
@@ -170,6 +171,18 @@ public final class MediaKeys {
                 throw new IllegalStateException("Unexpected AirPlay 2 RTP plaintext length " + count);
             }
             System.arraycopy(plain, 0, data, offset, count);
+        }
+
+        private static byte[] audioNonce(byte[] nonce) {
+            if (nonce.length == 12) {
+                return nonce;
+            }
+            if (nonce.length != 8) {
+                throw new IllegalArgumentException("AirPlay 2 audio nonce must be 8 bytes");
+            }
+            byte[] result = new byte[12];
+            System.arraycopy(nonce, 0, result, 4, nonce.length);
+            return result;
         }
     }
 }

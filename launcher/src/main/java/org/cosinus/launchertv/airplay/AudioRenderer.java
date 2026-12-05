@@ -188,6 +188,7 @@ final class AudioRenderer {
                         MediaCodecInfo.CodecProfileLevel.AACObjectELD);
                 break;
             case COMPRESSION_AAC_LC:
+            case 3: // AirPlay 2 buffered AAC-LC uses ct=3 on some senders.
                 openAacDecoder(new byte[]{0x12, 0x10}, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
                 break;
             case COMPRESSION_PCM:
