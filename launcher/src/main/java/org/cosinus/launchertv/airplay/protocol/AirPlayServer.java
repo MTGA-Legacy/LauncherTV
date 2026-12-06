@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.Charset;
@@ -126,7 +127,7 @@ public final class AirPlayServer {
                 final Connection owner;
                 synchronized (this) {
                     owner = streamingConnection;
-                    if (owner != null && !owner.closed) {
+                    if (owner != null && !owner.closed && owner.acceptsPeer(socket.getInetAddress())) {
                         owner.replaceEventSocket(socket);
                     }
                 }
@@ -310,6 +311,7 @@ public final class AirPlayServer {
 
     private final class Connection {
         final Socket socket;
+        final InetAddress peerAddress;
         final String remoteAddress;
         /** Stable RTSP media-session token for this control connection. */
         final String sessionIdentifier = UUID.randomUUID().toString().replace("-", "");
@@ -367,6 +369,7 @@ public final class AirPlayServer {
 
         Connection(Socket socket) {
             this.socket = socket;
+            this.peerAddress = socket.getInetAddress();
             this.remoteAddress = socket.getInetAddress().getHostAddress() + ":" + socket.getPort();
             this.pairing = new LegacyPairing(configuration.identitySeed);
         }
@@ -461,6 +464,10 @@ public final class AirPlayServer {
                 } catch (IOException ignored) {
                 }
             }
+        }
+
+        boolean acceptsPeer(InetAddress address) {
+            return peerAddress == null || peerAddress.equals(address);
         }
 
         synchronized boolean ownsEventSocket(Socket candidate) {
