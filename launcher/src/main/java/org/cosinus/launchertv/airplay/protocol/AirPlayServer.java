@@ -697,6 +697,9 @@ public final class AirPlayServer {
             } else if (method.equals("POST") && path.equals("/play")) {
                 handleVideoPlay(request);
             } else if (method.equals("POST") && path.equals("/stop")) {
+                // Some AirPlay 2 senders use /stop before TEARDOWN. Release native
+                // audio and mirroring sockets here so the next sender can claim them.
+                stopStreams();
                 listener.onVideoUrlStopped();
                 listener.onPhotoStopped();
             } else if (method.equals("POST") && path.equals("/rate")) {
@@ -1338,7 +1341,8 @@ public final class AirPlayServer {
                         }
                         synchronized (this) {
                             if (mirrorReceiver != null) mirrorReceiver.stop();
-                            mirrorReceiver = new MirrorStreamReceiver(decryptor, listener);
+                            mirrorReceiver = new MirrorStreamReceiver(decryptor, listener,
+                                    socket.getInetAddress());
                             mirrorReceiver.start();
                             replyStream.put("dataPort", (long) mirrorReceiver.localPort());
                         }

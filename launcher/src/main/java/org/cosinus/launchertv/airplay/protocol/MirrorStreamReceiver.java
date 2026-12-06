@@ -4,6 +4,7 @@ import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.ByteArrayOutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -24,6 +25,7 @@ final class MirrorStreamReceiver {
     private final ServerSocket serverSocket;
     private final MediaKeys.MirrorDecryptor decryptor;
     private final ReceiverListener listener;
+    private final InetAddress expectedPeer;
     private Thread thread;
     private volatile boolean running;
     private volatile Socket connection;
@@ -35,9 +37,11 @@ final class MirrorStreamReceiver {
     private int videoWidth;
     private int videoHeight;
 
-    MirrorStreamReceiver(MediaKeys.MirrorDecryptor decryptor, ReceiverListener listener) throws IOException {
+    MirrorStreamReceiver(MediaKeys.MirrorDecryptor decryptor, ReceiverListener listener,
+            InetAddress expectedPeer) throws IOException {
         this.decryptor = decryptor;
         this.listener = listener;
+        this.expectedPeer = expectedPeer;
         serverSocket = new ServerSocket();
         serverSocket.setReuseAddress(true);
         serverSocket.bind(new InetSocketAddress(0));
@@ -94,6 +98,12 @@ final class MirrorStreamReceiver {
     private void receive() throws Exception {
         while (running) {
             Socket socket = serverSocket.accept();
+            if (expectedPeer != null && !expectedPeer.equals(socket.getInetAddress())) {
+                ReceiverLog.w(TAG, "Rejecting mirroring connection from "
+                        + socket.getInetAddress().getHostAddress());
+                socket.close();
+                continue;
+            }
             Socket previous = connection;
             connection = socket;
             if (previous != null && previous != socket) {
