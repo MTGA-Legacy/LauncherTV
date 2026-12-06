@@ -309,12 +309,21 @@ final class MediaRemoteDataStreamReceiver {
             // need to subscribe to remote-player updates, but must acknowledge
             // the identifier when the sender supplies one.
             return emptyResult(identifier);
+        } else if (type == 24) {
+            // Remote clients request a keyboard session during normal MRP
+            // bootstrap. The launcher has no text input surface, but the
+            // protocol still expects a KEYBOARD_MESSAGE response frame.
+            return keyboardResult(identifier);
         } else if (type == 38) {
             // SET_CONNECTION_STATE is normally sent without a response.  A
             // few clients include an identifier and wait for an acknowledgement.
             return identifier == null ? null : emptyResult(identifier);
         } else if (type == 5 && setArtwork != null) {
             parseSetArtwork(setArtwork);
+        } else if (type == 42) {
+            // GENERIC_MESSAGE is the MRP heartbeat. A type-0 response with
+            // the same identifier keeps the encrypted channel alive.
+            return emptyResult(identifier);
         }
         return null;
     }
@@ -527,6 +536,15 @@ final class MediaRemoteDataStreamReceiver {
         writeVarintField(result, 1, 0); // UNKNOWN_MESSAGE / empty acknowledgement
         addIdentifier(result, identifier);
         writeStringField(result, 85, UUID.randomUUID().toString().toUpperCase());
+        return result.toByteArray();
+    }
+
+    /** Returns the minimal keyboard session response used during MRP startup. */
+    private byte[] keyboardResult(String identifier) {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 23); // KEYBOARD_MESSAGE
+        addIdentifier(result, identifier);
+        writeStringField(result, 85, receiverIdentifier);
         return result.toByteArray();
     }
 
