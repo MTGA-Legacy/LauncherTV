@@ -290,6 +290,8 @@ public final class LelinkReceiver {
 			response.put("vv", "0");
 			response.put("w", 1920);
 			response.put("h", 1080);
+				response.put("features", 223);
+				response.put("mst", 2);
 				response.put("channel", "5.0");
 				response.put("lebofeature", 0);
 				response.put("packagename", "");
@@ -536,17 +538,26 @@ public final class LelinkReceiver {
 					break;
 				}
 				String body = "";
-				if ("GET".equals(request.method) && request.path.startsWith("/stream")) {
-					body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist><dict><key>streams</key><array><dict><key>dataPort</key><integer>"
-							+ mirrorPort + "</integer><key>controlPort</key><integer>" + mirrorPort
-							+ "</integer><key>type</key><integer>110</integer></dict></array></dict></plist>";
+				if ("GET".equals(request.method) && "/stream.xml".equals(request.path)) {
+					body = mirrorInfo();
+				} else if ("GET".equals(request.method) && request.path.startsWith("/stream")) {
+					body = streamDescription();
 				}
-				String extra = "CSeq: " + request.headers.get("cseq") + "\r\nSession: " + deviceId + "\r\n";
+				String cseq = request.headers.get("cseq");
+				if (cseq == null || cseq.length() == 0) {
+					cseq = "0";
+				}
+				String extra = "CSeq: " + cseq + "\r\nSession: " + deviceId + "\r\n";
+				String responseType = "text/x-apple-plist+xml";
+				if ("GET_PARAMETER".equals(request.method) || "SET_PARAMETER".equals(request.method)) {
+					responseType = "text/parameters";
+					body = callback.getPlaybackInfo();
+				}
 				if ("SETUP".equals(request.method)) {
 					if (request.path.toLowerCase(Locale.US).contains("/audio")) {
 						int audioPort = startMirrorAudio(socket.getInetAddress());
 						if (audioPort < 0) {
-							writeRtspResponse(socket, 415, "text/plain", new byte[0], extra);
+							writeResponse(socket, request.protocol, 415, "text/plain", new byte[0], extra);
 							continue;
 						}
 						String transport = value(request.headers, "transport");
@@ -556,7 +567,8 @@ public final class LelinkReceiver {
 							transport = transport.substring(0, transport.length() - 1);
 						}
 						extra += "Transport: " + transport + ";server_port=" + audioPort
-								+ ";control_port=" + audioPort + ";timing_port=" + audioPort + "\r\n";
+								+ ";control_port=" + mirrorAudioControlPort()
+								+ ";timing_port=" + mirrorAudioTimingPort() + "\r\n";
 					} else {
 						// The separate mirror data socket must belong to the same sender
 						// that negotiated this RTSP session.
@@ -574,7 +586,7 @@ public final class LelinkReceiver {
 				if ("OPTIONS".equals(request.method)) {
 					extra += "Public: OPTIONS, ANNOUNCE, SETUP, RECORD, TEARDOWN, GET_PARAMETER, SET_PARAMETER\r\n";
 				}
-				writeRtspResponse(socket, 200, "text/x-apple-plist+xml", body.getBytes(UTF8), extra);
+				writeResponse(socket, request.protocol, 200, responseType, body.getBytes(UTF8), extra);
 				if ("RECORD".equals(request.method)) {
 					callback.onMirrorConfig(new byte[0], new byte[0], 1920, 1080);
 				}
@@ -606,10 +618,33 @@ public final class LelinkReceiver {
 				return;
 			}
 			mirrorIv = mirrorIv(request.headers.get("stream-time"));
-			writeResponse(socket, 200, "text/x-apple-plist+xml",
-					"<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist><dict><key>width</key><integer>1920</integer><key>height</key><integer>1080</integer><key>refreshRate</key><real>60</real></dict></plist>".getBytes(UTF8));
+			byte[] initialBody = "/stream.xml".equals(request.path)
+					? mirrorInfo().getBytes(UTF8) : streamDescription().getBytes(UTF8);
+			String cseq = request.headers.get("cseq");
+			String responseHeaders = (cseq == null ? "" : "CSeq: " + cseq + "\r\n")
+					+ "Session: " + deviceId + "\r\n";
+			writeResponse(socket, 200, "text/x-apple-plist+xml", initialBody, responseHeaders);
 			byte[] header = new byte[FRAME_HEADER_SIZE];
-			while (running && readFully(input, header, 0, header.length)) {
+			while (running) {
+				input.mark(5);
+				byte[] prefix = new byte[5];
+				if (!readFully(input, prefix, 0, prefix.length)) {
+					break;
+				}
+				input.reset();
+				String prefixText = new String(prefix, ASCII);
+				if ("POST ".equals(prefixText) || "GET /".equals(prefixText)
+						|| "PUT /".equals(prefixText)) {
+					Request control = Request.read(input);
+					if (control == null) {
+						break;
+					}
+					handleMirrorControl(socket, control);
+					continue;
+				}
+				if (!readFully(input, header, 0, header.length)) {
+					break;
+				}
 				int frameLength = littleInt(header, 0);
 				int marker = littleUnsignedShort(header, 6);
 				int width = Math.max(1, Math.round(littleFloat(header, 16)));
@@ -632,8 +667,13 @@ public final class LelinkReceiver {
 						payload = decryptMirrorKeyFrame(payload, mirrorIv);
 					}
 					callback.onMirrorFrame(toAnnexB(payload), keyFrame, width, height);
-				} else if (marker == MARKER_CONFIG || marker == MARKER_AVCC) {
-					int size = frameLength;
+				} else if (marker == MARKER_CONFIG) {
+					byte[][] sets = readLegacyConfig(input);
+					if (sets != null) {
+						callback.onMirrorConfig(sets[0], sets[1], width, height);
+					}
+				} else if (marker == MARKER_AVCC) {
+					int size = readPayloadSize(input, frameLength);
 					if (size <= 0 || size > 1024 * 1024) {
 						break;
 					}
@@ -641,10 +681,12 @@ public final class LelinkReceiver {
 					if (!readFully(input, config, 0, size)) {
 						break;
 					}
-					byte[][] sets = parseConfig(config, marker == MARKER_AVCC);
+					byte[][] sets = parseConfig(config, true);
 					if (sets != null) {
 						callback.onMirrorConfig(sets[0], sets[1], width, height);
 					}
+				} else if (marker != 0) {
+					Log.w(TAG, "Ignoring unknown Lelink mirror marker " + marker);
 				}
 			}
 		} catch (IOException exception) {
@@ -653,6 +695,14 @@ public final class LelinkReceiver {
 			notifyMirrorStopped(sessionId);
 			close(socket);
 		}
+	}
+
+	private void handleMirrorControl(Socket socket, Request request) throws IOException {
+		String body = "/stream.xml".equals(request.path)
+				? mirrorInfo() : "";
+		String cseq = request.headers.get("cseq");
+		String extra = cseq == null ? "" : "CSeq: " + cseq + "\r\n";
+		writeResponse(socket, 200, "text/x-apple-plist+xml", body.getBytes(UTF8), extra);
 	}
 
 	private int startMirrorAudio(InetAddress clientAddress) throws IOException {
@@ -691,6 +741,14 @@ public final class LelinkReceiver {
 			receiver.start();
 			return receiver.localPort();
 		}
+	}
+
+	private synchronized int mirrorAudioControlPort() {
+		return mirrorAudioReceiver == null ? -1 : mirrorAudioReceiver.controlPort();
+	}
+
+	private synchronized int mirrorAudioTimingPort() {
+		return mirrorAudioReceiver == null ? -1 : mirrorAudioReceiver.timingPort();
 	}
 
 	private void stopMirrorAudio() {
@@ -879,7 +937,7 @@ public final class LelinkReceiver {
 	private static byte[][] parseConfig(byte[] data, boolean avcc) {
 		try {
 			if (avcc) {
-				if (data.length < 8) {
+				if (data.length < 8 || data[0] != 1) {
 					return null;
 				}
 				int offset = 6;
@@ -895,15 +953,22 @@ public final class LelinkReceiver {
 				byte[] sps = copy(data, offset, spsLength);
 				offset += spsLength;
 				int ppsCount = data[offset++] & 0xff;
-				if (ppsCount == 0 || offset + 2 > data.length) {
+				if (ppsCount == 0) {
 					return null;
 				}
-				int ppsLength = unsignedShort(data, offset);
-				offset += 2;
-				if (ppsLength <= 0 || offset + ppsLength > data.length) {
-					return null;
+				byte[] pps = null;
+				for (int index = 0; index < ppsCount; index++) {
+					if (offset + 2 > data.length) {
+						return null;
+					}
+					int ppsLength = unsignedShort(data, offset);
+					offset += 2;
+					if (ppsLength <= 0 || offset + ppsLength > data.length) {
+						return null;
+					}
+					pps = copy(data, offset, ppsLength);
+					offset += ppsLength;
 				}
-				byte[] pps = copy(data, offset, ppsLength);
 				return new byte[][] {sps, pps};
 			}
 			int offset = 4;
@@ -933,6 +998,49 @@ public final class LelinkReceiver {
 		} catch (RuntimeException exception) {
 			return null;
 		}
+	}
+
+	private static byte[][] readLegacyConfig(InputStream input) throws IOException {
+		byte[] fixed = new byte[4];
+		if (!readFully(input, fixed, 0, fixed.length)) {
+			return null;
+		}
+		byte[] marker = new byte[2];
+		if (!readFully(input, marker, 0, marker.length)
+				|| marker[0] != (byte) 0xff || marker[1] != (byte) 0xe1) {
+			return null;
+		}
+		byte[] length = new byte[2];
+		if (!readFully(input, length, 0, length.length)) {
+			return null;
+		}
+		int spsLength = unsignedShort(length, 0);
+		if (spsLength <= 0 || spsLength > 1024 * 1024) {
+			return null;
+		}
+		byte[] sps = new byte[spsLength];
+		if (!readFully(input, sps, 0, sps.length)) {
+			return null;
+		}
+		byte[] count = new byte[1];
+		if (!readFully(input, count, 0, 1) || count[0] == 0) {
+			return null;
+		}
+		byte[] pps = null;
+		for (int index = 0; index < (count[0] & 0xff); index++) {
+			if (!readFully(input, length, 0, length.length)) {
+				return null;
+			}
+			int ppsLength = unsignedShort(length, 0);
+			if (ppsLength <= 0 || ppsLength > 1024 * 1024) {
+				return null;
+			}
+			pps = new byte[ppsLength];
+			if (!readFully(input, pps, 0, pps.length)) {
+				return null;
+			}
+		}
+		return new byte[][] {sps, pps};
 	}
 
 	private static byte[] copy(byte[] value, int offset, int length) {
@@ -971,6 +1079,19 @@ public final class LelinkReceiver {
 		return true;
 	}
 
+	private String streamDescription() {
+		return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist><dict>"
+				+ "<key>streams</key><array><dict><key>dataPort</key><integer>"
+				+ mirrorPort + "</integer><key>controlPort</key><integer>" + mirrorPort
+				+ "</integer><key>type</key><integer>110</integer></dict></array></dict></plist>";
+	}
+
+	private String mirrorInfo() {
+		return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist><dict>"
+				+ "<key>width</key><integer>1920</integer><key>height</key><integer>1080</integer>"
+				+ "<key>refreshRate</key><real>60</real></dict></plist>";
+	}
+
 	private static String serverInfo() {
 		return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
 				+ "<key>features</key><string>0x0</string><key>protovers</key><string>1.0</string>"
@@ -980,8 +1101,16 @@ public final class LelinkReceiver {
 
 	private String playerInfo() {
 		return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
+				+ "<key>ast</key><integer>1</integer>"
+				+ "<key>atv</key><integer>0</integer>"
 				+ "<key>name</key><string>MTGA LauncherTV</string>"
 				+ "<key>width</key><integer>1920</integer><key>height</key><integer>1080</integer>"
+				+ "<key>refresh-rate</key><integer>60</integer>"
+				+ "<key>displays</key><array><dict><key>width</key><integer>1920</integer>"
+				+ "<key>height</key><integer>1080</integer><key>refresh-rate</key><integer>60</integer>"
+				+ "</dict></array>"
+				+ "<key>etv</key><integer>1</integer><key>htv</key><integer>1</integer>"
+				+ "<key>mst</key><integer>2</integer><key>hstv</key><string>320.00</string>"
 				+ "<key>version</key><string>1</string><key>vv</key><integer>0</integer>"
 				+ "<key>features</key><integer>223</integer>"
 				+ "<key>device-id</key><string>" + deviceId + "</string>"
@@ -1125,6 +1254,7 @@ public final class LelinkReceiver {
 	private static final class Request {
 		private String method;
 		private String path;
+		private String protocol;
 		private Map<String, String> headers = new HashMap<String, String>();
 		private Map<String, String> query = new HashMap<String, String>();
 		private byte[] body;
@@ -1164,6 +1294,7 @@ public final class LelinkReceiver {
 			}
 			Request request = new Request();
 			request.method = first[0];
+			request.protocol = first.length > 2 ? first[2] : "HTTP/1.1";
 			String target = first[1];
 			int question = target.indexOf('?');
 			request.path = question < 0 ? target : target.substring(0, question);

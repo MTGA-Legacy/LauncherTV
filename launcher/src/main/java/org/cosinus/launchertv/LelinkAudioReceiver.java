@@ -23,6 +23,8 @@ final class LelinkAudioReceiver {
 	private final InetAddress clientAddress;
 	private final Callback callback;
 	private final DatagramSocket socket;
+	private final DatagramSocket controlSocket;
+	private final DatagramSocket timingSocket;
 	private final Object callbackLock = new Object();
 	private Thread thread;
 	private volatile boolean running;
@@ -34,13 +36,47 @@ final class LelinkAudioReceiver {
 	LelinkAudioReceiver(InetAddress clientAddress, Callback callback) throws IOException {
 		this.clientAddress = clientAddress;
 		this.callback = callback;
-		socket = new DatagramSocket(new InetSocketAddress(0));
+		DatagramSocket media = null;
+		DatagramSocket control = null;
+		DatagramSocket timing = null;
+		IOException failure = null;
+		for (int attempt = 0; attempt < 16; attempt++) {
+			try {
+				media = new DatagramSocket(new InetSocketAddress(0));
+				int basePort = media.getLocalPort();
+				control = new DatagramSocket(new InetSocketAddress(basePort + 1));
+				timing = new DatagramSocket(new InetSocketAddress(basePort + 2));
+				break;
+			} catch (IOException error) {
+				failure = error;
+				close(media);
+				close(control);
+				close(timing);
+				media = null;
+				control = null;
+				timing = null;
+			}
+		}
+		if (media == null || control == null || timing == null) {
+			throw failure == null ? new IOException("Unable to reserve Lelink audio ports") : failure;
+		}
+		socket = media;
+		controlSocket = control;
+		timingSocket = timing;
 		socket.setReceiveBufferSize(256 * 1024);
 		socket.setSoTimeout(1000);
 	}
 
 	int localPort() {
 		return socket.getLocalPort();
+	}
+
+	int controlPort() {
+		return controlSocket.getLocalPort();
+	}
+
+	int timingPort() {
+		return timingSocket.getLocalPort();
 	}
 
 	void start() {
@@ -58,6 +94,8 @@ final class LelinkAudioReceiver {
 	void stop() {
 		running = false;
 		socket.close();
+		controlSocket.close();
+		timingSocket.close();
 		if (thread != null) {
 			thread.interrupt();
 		}
@@ -159,6 +197,12 @@ final class LelinkAudioReceiver {
 				audioStarted = false;
 				callback.onAudioStopped();
 			}
+		}
+	}
+
+	private static void close(DatagramSocket socket) {
+		if (socket != null) {
+			socket.close();
 		}
 	}
 }
