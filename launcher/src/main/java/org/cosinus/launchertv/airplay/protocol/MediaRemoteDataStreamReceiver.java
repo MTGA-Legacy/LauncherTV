@@ -850,7 +850,7 @@ final class MediaRemoteDataStreamReceiver {
                 output.write(framePayload);
                 output.flush();
             } catch (IOException error) {
-                ReceiverLog.d(TAG, "MediaRemote notification failed", error);
+                ReceiverLog.d(TAG, "MediaRemote notification failed: " + error);
             }
         }
     }
