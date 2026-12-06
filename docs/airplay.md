@@ -46,7 +46,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 2 每个 HTTP/RTSP 响应都会带接收端单调时钟时间和实际处理耗时；音频控制通道会解析 `0xD7` PTP announce，并在时钟身份匹配且样本新鲜时把 `SETRATEANCHORTIME` 的 network time 估算到本机播放时刻，否则回退到收到命令时的本机锚点；该单向估算仍有网络延迟误差；
 - AirPlay 2 加密事件通道按 RTSP 会话持有并随会话关闭，`play`/`paus` 会控制原生音频播放，`stop` 和 `TEARDOWN` 都会结束当前镜像和音频接收流；`spos` 会清空原生音频旧缓冲，等待发送端随后的 RTP 时间锚点完成跳转，URL 视频仍转发到系统播放器；镜像数据 TCP 连接只接受建立 RTSP 会话的发送端地址；
 - 镜像显示 surface 重建后，接收端会通过 AirPlay 2 事件通道发送 `forceKeyFrame`，请求发送端尽快补发 IDR，缩短解码器恢复时的黑屏时间；事件通道不可用时不影响现有投屏链路；
-- HAP 普通配对的 `/pair-pin-start` 请求会返回成功；当前接收端使用固定 PIN `3939`，不会在电视上弹出动态 PIN 页面；Transient Pairing 仍按 SRP M1–M4 直接切换加密控制通道；
+- HAP 普通配对的 `/pair-pin-start` 请求会返回成功；当前接收端使用固定 PIN `3939`，不会在电视上弹出动态 PIN 页面；旧式 `/pair-setup-pin` 已独立实现 2048 位 SRP、SHA-1 两计数器会话密钥和 AES-GCM 公钥交换，Transient Pairing 仍按 HAP SRP M1–M4 直接切换加密控制通道；
 - AirPlay 2 事件通道建立后会主动发送一次 `updateInfo`，只接受当前 RTSP 会话发送端的连接；电视端媒体按键可通过 `modernMediaRemoteCommand` 反向控制发送端；镜像视频数据端口支持同一会话断线重连；
 - 事件 TCP 连接可以早于 `RECORD` 建立，但初始 `updateInfo` 会严格延迟到 `RECORD` 后发送，使用 `CSeq: 0`；断线重连会重新发送一次，避免发送端因握手时序错误在约 30 秒后关闭会话。事件连接还会校验对端地址，拒绝其他主机的连接。
 - 镜像 AVCC access unit 会剥离 AUD、SPS、PPS 后再送入 API 19 解码器；发送端在帧内更新参数集时，会先刷新解码器配置再交付视频帧；

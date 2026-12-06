@@ -327,6 +327,9 @@ public final class AirPlayServer {
         /** Stable RTSP media-session token for this control connection. */
         final String sessionIdentifier = UUID.randomUUID().toString().replace("-", "");
         final LegacyPairing pairing;
+        /** Separate legacy PIN/SRP state machine; it is not the HAP TLV flow. */
+        final LegacyPinPairing pinPairing = new LegacyPinPairing("3939",
+                LegacyPairing.publicKeyForSeed(configuration.identitySeed));
         private Socket eventSocket;
         private OutputStream eventOutput;
         private int eventSequence;
@@ -681,15 +684,35 @@ public final class AirPlayServer {
                 } else {
                     if (request.body.length != 32) {
                         ReceiverLog.w(TAG, "pair-setup with " + request.body.length
-                                + " bytes (PIN pairing is not supported)");
+                                + " bytes (legacy PIN pairing uses /pair-setup-pin)");
                     }
                     response.body("application/octet-stream", pairing.pairSetup());
                 }
             } else if (method.equals("POST") && path.equals("/pair-pin-start")) {
                 // AirPlay clients use this endpoint before normal HAP pairing to
                 // ask the receiver to show its PIN. This receiver uses the fixed
-                // development PIN 3939, so the request is intentionally a no-op.
+                // development PIN 3939. The old AirPlay flow closes this short
+                // bootstrap connection before the plist SRP exchange begins.
                 ReceiverLog.i(TAG, "AirPlay pair-pin-start acknowledged");
+                response.closeAfterSending = true;
+            } else if (method.equals("POST") && path.equals("/pair-setup-pin")) {
+                if (!isBinaryPlist(request)) {
+                    response.status(400, "Bad Request");
+                    response.closeAfterSending = true;
+                } else {
+                    LegacyPinPairing.Result result = pinPairing.handle(
+                            BinaryPropertyList.parseDictionary(request.body));
+                    if (result.failed || result.response == null) {
+                        response.status(470, "Connection Authorization Required");
+                        response.closeAfterSending = true;
+                    } else {
+                        response.body("application/x-apple-binary-plist",
+                                BinaryPropertyList.write(result.response));
+                        if (result.complete) {
+                            ReceiverLog.i(TAG, remoteAddress + " completed legacy PIN pairing");
+                        }
+                    }
+                }
             } else if (method.equals("POST") && path.equals("/auth-setup")) {
                 // AirPlay 2 senders may probe the optional MFi-SAP step before
                 // HAP SETUP. The receiver does not require MFi certificates;
@@ -2576,6 +2599,16 @@ public final class AirPlayServer {
             } catch (IllegalArgumentException error) {
                 return false;
             }
+        }
+
+        private boolean isBinaryPlist(ControlMessage request) {
+            String contentType = request.header("Content-Type");
+            if (contentType == null || !contentType.toLowerCase(Locale.US).contains("apple-binary-plist")) {
+                return false;
+            }
+            return request.body.length >= 8 && request.body[0] == 'b' && request.body[1] == 'p'
+                    && request.body[2] == 'l' && request.body[3] == 'i'
+                    && request.body[4] == 's' && request.body[5] == 't';
         }
     }
 
