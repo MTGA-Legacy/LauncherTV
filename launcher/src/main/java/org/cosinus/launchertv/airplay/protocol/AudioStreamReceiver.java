@@ -245,12 +245,12 @@ final class AudioStreamReceiver {
     }
 
     private synchronized void enqueue(byte[] packet, int offset, int length) {
-        if (length < 12) {
+        RtpPacket rtp = RtpPacket.parse(packet, offset, length);
+        if (rtp == null) {
             return;
         }
-        int sequence = ((packet[offset + 2] & 0xFF) << 8) | (packet[offset + 3] & 0xFF);
-        long timestamp = ((packet[offset + 4] & 0xFFL) << 24) | ((packet[offset + 5] & 0xFFL) << 16)
-                | ((packet[offset + 6] & 0xFFL) << 8) | (packet[offset + 7] & 0xFFL);
+        int sequence = rtp.sequence;
+        long timestamp = rtp.timestamp;
 
         if (!initialized) {
             initialized = true;
@@ -274,19 +274,19 @@ final class AudioStreamReceiver {
         if (slots[slot] != null && slotSequence[slot] == sequence) {
             return;
         }
-        int payloadLength = length - 12;
+        int payloadLength = rtp.payloadLength;
         byte[] redundancyHeader = null;
         boolean redundant = (packet[offset + 1] & 0x7f) == 0x61;
         if (redundant) {
-            int headerLength = rfc2198HeaderLength(packet, offset + 12, payloadLength);
+            int headerLength = rfc2198HeaderLength(packet, rtp.payloadOffset, payloadLength);
             if (headerLength < 0) {
                 return;
             }
             redundancyHeader = new byte[headerLength];
-            System.arraycopy(packet, offset + 12, redundancyHeader, 0, headerLength);
+            System.arraycopy(packet, rtp.payloadOffset, redundancyHeader, 0, headerLength);
             payloadLength -= headerLength;
         }
-        int payloadOffset = offset + 12 + (redundancyHeader == null ? 0 : redundancyHeader.length);
+        int payloadOffset = rtp.payloadOffset + (redundancyHeader == null ? 0 : redundancyHeader.length);
         byte[] tag = null;
         byte[] nonce = null;
         byte[] aad = null;

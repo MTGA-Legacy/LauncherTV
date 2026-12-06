@@ -306,7 +306,11 @@ final class BufferedAudioStreamReceiver {
     }
 
     private void deliver(byte[] packet) {
-        if (discardThroughSequence >= 0 && packet.length >= 4) {
+        RtpPacket rtp = RtpPacket.parse(packet, 0, packet.length);
+        if (rtp == null) {
+            return;
+        }
+        if (discardThroughSequence >= 0) {
             // Type 103 uses the complete 24-bit wire sequence in bytes 1..3.
             int sequence = ((packet[1] & 0xff) << 16) | ((packet[2] & 0xff) << 8)
                     | (packet[3] & 0xff);
@@ -316,16 +320,15 @@ final class BufferedAudioStreamReceiver {
             }
             discardThroughSequence = -1;
         }
-        if (discardThroughTimestamp >= 0 && packet.length >= 8) {
-            long timestamp = ((packet[4] & 0xffL) << 24) | ((packet[5] & 0xffL) << 16)
-                    | ((packet[6] & 0xffL) << 8) | (packet[7] & 0xffL);
+        if (discardThroughTimestamp >= 0) {
+            long timestamp = rtp.timestamp;
             long distance = (timestamp - discardThroughTimestamp) & 0xFFFFFFFFL;
             if (distance == 0 || distance > 0x80000000L) {
                 return;
             }
             discardThroughTimestamp = -1;
         }
-        int payloadLength = packet.length - 12;
+        int payloadLength = rtp.payloadLength;
         byte[] tag = null;
         byte[] nonce = null;
         byte[] aad = null;
@@ -338,19 +341,18 @@ final class BufferedAudioStreamReceiver {
             nonce = new byte[8];
             aad = new byte[8];
             System.arraycopy(packet, 4, aad, 0, aad.length);
-            System.arraycopy(packet, 12 + payloadLength, tag, 0, tag.length);
-            System.arraycopy(packet, 12 + payloadLength + tag.length, nonce, 0, nonce.length);
+            System.arraycopy(packet, rtp.payloadOffset + payloadLength, tag, 0, tag.length);
+            System.arraycopy(packet, rtp.payloadOffset + payloadLength + tag.length, nonce, 0, nonce.length);
         }
         byte[] payload = new byte[payloadLength];
-        System.arraycopy(packet, 12, payload, 0, payload.length);
+        System.arraycopy(packet, rtp.payloadOffset, payload, 0, payload.length);
         try {
             decryptor.decrypt(payload, 0, payload.length, tag, nonce, aad);
             if (payload.length == 4 && payload[0] == 0 && payload[1] == 0x68
                     && payload[2] == 0x34 && payload[3] == 0) {
                 return;
             }
-            long timestamp = ((packet[4] & 0xffL) << 24) | ((packet[5] & 0xffL) << 16)
-                    | ((packet[6] & 0xffL) << 8) | (packet[7] & 0xffL);
+            long timestamp = rtp.timestamp;
             lastRtpTimestamp = timestamp;
             packetsReceived++;
             listener.onAudioFrame(payload, timestamp);
