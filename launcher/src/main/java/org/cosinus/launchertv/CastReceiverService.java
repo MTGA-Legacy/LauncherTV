@@ -100,6 +100,7 @@ public class CastReceiverService extends Service {
 	private HashMap<String, String> currentHeaders = new HashMap<String, String>();
 	private String currentUriMetaData = "";
 	private String nextUri = "";
+	private HashMap<String, String> nextHeaders = new HashMap<String, String>();
 	private String nextUriMetaData = "";
 	private String transportState = "STOPPED";
 	private long positionMs;
@@ -667,11 +668,14 @@ public class CastReceiverService extends Service {
 
 	private void handleAvTransport(String action, String body) {
 		if ("SetAVTransportURI".equals(action)) {
+			String metadata = unescape(xmlTag(body, "CurrentURIMetaData"));
+			DlnaMedia media = parseDlnaMedia(unescape(xmlTag(body, "CurrentURI")), metadata);
 			synchronized (stateLock) {
-				currentUri = unescape(xmlTag(body, "CurrentURI"));
-					currentHeaders = new HashMap<String, String>();
-				currentUriMetaData = unescape(xmlTag(body, "CurrentURIMetaData"));
+				currentUri = media.uri;
+				currentHeaders = media.headers;
+				currentUriMetaData = metadata;
 				nextUri = "";
+				nextHeaders = new HashMap<String, String>();
 				nextUriMetaData = "";
 				positionMs = 0;
 				durationMs = 0;
@@ -682,9 +686,12 @@ public class CastReceiverService extends Service {
 			return;
 		}
 		if ("SetNextAVTransportURI".equals(action)) {
+			String metadata = unescape(xmlTag(body, "NextURIMetaData"));
+			DlnaMedia media = parseDlnaMedia(unescape(xmlTag(body, "NextURI")), metadata);
 			synchronized (stateLock) {
-				nextUri = unescape(xmlTag(body, "NextURI"));
-				nextUriMetaData = unescape(xmlTag(body, "NextURIMetaData"));
+				nextUri = media.uri;
+				nextHeaders = media.headers;
+				nextUriMetaData = metadata;
 			}
 			notifyEventChange("AVTransport");
 			return;
@@ -829,8 +836,10 @@ public class CastReceiverService extends Service {
 		synchronized (stateLock) {
 			if (completed && "STOPPED".equals(state) && nextUri.length() > 0) {
 				currentUri = nextUri;
+				currentHeaders = nextHeaders;
 				currentUriMetaData = nextUriMetaData;
 				nextUri = "";
+				nextHeaders = new HashMap<String, String>();
 				nextUriMetaData = "";
 				positionMs = 0;
 				durationMs = 0;
@@ -1247,6 +1256,170 @@ public class CastReceiverService extends Service {
 			return "<Actions>Play,Pause,Stop,Seek</Actions>";
 		}
 		return "";
+	}
+
+	/** Parsed media URL and HTTP headers carried by DLNA DIDL-Lite metadata. */
+	private static final class DlnaMedia {
+		private final String uri;
+		private final HashMap<String, String> headers;
+
+		private DlnaMedia(String uri, HashMap<String, String> headers) {
+			this.uri = uri == null ? "" : uri;
+			this.headers = headers == null ? new HashMap<String, String>() : headers;
+		}
+	}
+
+	private static DlnaMedia parseDlnaMedia(String fallbackUri, String metadata) {
+		String uri = fallbackUri == null ? "" : fallbackUri.trim();
+		HashMap<String, String> headers = new HashMap<String, String>();
+		if (metadata == null || metadata.length() == 0) {
+			return new DlnaMedia(uri, headers);
+		}
+		String didl = unescape(metadata);
+		Pattern resourcePattern = Pattern.compile(
+				"<(?:[A-Za-z0-9_.-]+:)?res\\b([^>]*)>(.*?)</(?:[A-Za-z0-9_.-]+:)?res\\s*>",
+				Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+		Matcher resourceMatcher = resourcePattern.matcher(didl);
+		if (resourceMatcher.find()) {
+			String candidate = unescape(resourceMatcher.group(2)).trim();
+			if (candidate.length() > 0) {
+				uri = candidate;
+			}
+			String attributes = resourceMatcher.group(1);
+			addDlnaHeaderAttributes(attributes, headers);
+			addProtocolInfoHeaders(attributeValue(attributes, "protocolInfo"), headers);
+		}
+		addDlnaHeaderTags(didl, headers);
+		addDlnaHeaderBlocks(didl, headers);
+		return new DlnaMedia(uri, headers);
+	}
+
+	private static void addDlnaHeaderAttributes(String attributes, HashMap<String, String> headers) {
+		if (attributes == null || attributes.length() == 0) {
+			return;
+		}
+		Matcher matcher = Pattern.compile(
+				"([A-Za-z0-9_.:-]+)\\s*=\\s*(['\\\"])(.*?)\\2",
+				Pattern.DOTALL).matcher(attributes);
+		while (matcher.find()) {
+			String name = canonicalDlnaHeaderName(matcher.group(1));
+			if (name != null) {
+				putDlnaHeader(headers, name, unescape(matcher.group(3)));
+			}
+		}
+	}
+
+	private static void addProtocolInfoHeaders(String protocolInfo, HashMap<String, String> headers) {
+		if (protocolInfo == null || protocolInfo.length() == 0) {
+			return;
+		}
+		String[] values = protocolInfo.split(";");
+		for (String value : values) {
+			int equals = value.indexOf('=');
+			if (equals <= 0) {
+				continue;
+			}
+			String name = canonicalDlnaHeaderName(value.substring(0, equals));
+			if (name != null) {
+				putDlnaHeader(headers, name, unescape(value.substring(equals + 1).trim()));
+			}
+		}
+	}
+
+	private static void addDlnaHeaderTags(String metadata, HashMap<String, String> headers) {
+		Pattern pattern = Pattern.compile(
+				"<(?:[A-Za-z0-9_.-]+:)?([A-Za-z0-9_.-]+)\\b[^>]*>(.*?)</(?:[A-Za-z0-9_.-]+:)?\\1\\s*>",
+				Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+		Matcher matcher = pattern.matcher(metadata);
+		while (matcher.find()) {
+			String name = canonicalDlnaHeaderName(matcher.group(1));
+			if (name != null) {
+				putDlnaHeader(headers, name, unescape(matcher.group(2).trim()));
+			}
+		}
+		Pattern namedHeader = Pattern.compile(
+				"<(?:[A-Za-z0-9_.-]+:)?(?:header|httpHeader|requestHeader)\\b([^>]*)>(.*?)</(?:[A-Za-z0-9_.-]+:)?(?:header|httpHeader|requestHeader)\\s*>",
+				Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+		matcher = namedHeader.matcher(metadata);
+		while (matcher.find()) {
+			String name = canonicalDlnaHeaderName(attributeValue(matcher.group(1), "name"));
+			if (name != null) {
+				putDlnaHeader(headers, name, unescape(matcher.group(2).trim()));
+			}
+		}
+	}
+
+	private static void addDlnaHeaderBlocks(String metadata, HashMap<String, String> headers) {
+		Pattern pattern = Pattern.compile(
+				"<(?:[A-Za-z0-9_.-]+:)?(?:headers|httpHeaders|requestHeaders|httpHeader)\\b[^>]*>(.*?)</(?:[A-Za-z0-9_.-]+:)?(?:headers|httpHeaders|requestHeaders|httpHeader)\\s*>",
+				Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+		Matcher matcher = pattern.matcher(metadata);
+		while (matcher.find()) {
+			String block = unescape(matcher.group(1));
+			String[] lines = block.split("[\\r\\n;]+");
+			for (String line : lines) {
+				int colon = line.indexOf(':');
+				int equals = line.indexOf('=');
+				int separator = colon > 0 ? colon : equals;
+				if (separator <= 0) {
+					continue;
+				}
+				String name = canonicalDlnaHeaderName(line.substring(0, separator));
+				if (name != null) {
+					putDlnaHeader(headers, name, line.substring(separator + 1).trim());
+				}
+			}
+		}
+	}
+
+	private static String attributeValue(String attributes, String name) {
+		if (attributes == null || name == null) {
+			return "";
+		}
+		Matcher matcher = Pattern.compile(
+				"(?:^|\\s)" + Pattern.quote(name) + "\\s*=\\s*(['\\\"])(.*?)\\1",
+				Pattern.CASE_INSENSITIVE | Pattern.DOTALL).matcher(attributes);
+		return matcher.find() ? unescape(matcher.group(2).trim()) : "";
+	}
+
+	private static String canonicalDlnaHeaderName(String name) {
+		if (name == null) {
+			return null;
+		}
+		String normalized = name.trim().toLowerCase(Locale.US).replace("_", "-");
+		if ("user-agent".equals(normalized) || "useragent".equals(normalized)
+				|| "ua".equals(normalized) || "http-user-agent".equals(normalized)) {
+			return "User-Agent";
+		}
+		if ("referer".equals(normalized) || "referrer".equals(normalized)
+				|| "http-referer".equals(normalized)) {
+			return "Referer";
+		}
+		if ("cookie".equals(normalized) || "http-cookie".equals(normalized)) {
+			return "Cookie";
+		}
+		if ("authorization".equals(normalized) || "http-authorization".equals(normalized)) {
+			return "Authorization";
+		}
+		if ("accept".equals(normalized)) {
+			return "Accept";
+		}
+		if ("accept-language".equals(normalized)) {
+			return "Accept-Language";
+		}
+		if ("origin".equals(normalized)) {
+			return "Origin";
+		}
+		if ("range".equals(normalized)) {
+			return "Range";
+		}
+		return null;
+	}
+
+	private static void putDlnaHeader(HashMap<String, String> headers, String name, String value) {
+		if (name != null && value != null && value.trim().length() > 0 && !headers.containsKey(name)) {
+			headers.put(name, value.trim());
+		}
 	}
 
 	private static String xmlAction(String body) {
