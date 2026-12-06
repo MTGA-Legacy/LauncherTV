@@ -21,6 +21,8 @@ dB 值和 0..1 线性值。
   `ContentItemMetadata`。公开实现使用字段 1/6/7/14/35/39/64/65/74 分别表达
   标题、专辑、艺人、时长、已播时间、播放速率、媒体类型、媒体子类型和时间戳；
   这些字段应与外层 `NowPlayingInfo` 合并，避免只发送播放队列的客户端丢失标题或进度。
+- `ConfigureConnectionMessage` 是类型 120、扩展字段 94 的无长度前缀消息，至少包含
+  `groupID`；公开 MRP 客户端将它作为设置连接分组的单向消息发送，接收端不应等待业务回复。
 
 ## 本项目实现
 
@@ -39,6 +41,7 @@ wire 1/5: 跳过固定宽度未知字段
 - [cidermill-airplay MediaRemote command schema](https://docs.rs/cidermill-airplay/latest/src/cidermill_airplay/command.rs.html)
 - [Music Assistant airplay-cli MediaRemote sequence](https://github.com/music-assistant/airplay-cli/blob/main/DESIGN.md)
 - [Music Assistant airplay-cli `ContentItemMetadata` 编码](https://github.com/music-assistant/airplay-cli/blob/main/src/ap2_mrp.c#L3216-L3260)
+- [Apple Protocols `ConfigureConnectionMessage.proto`](https://github.com/basmilius/apple-protocols/blob/main/packages/airplay/proto/ConfigureConnectionMessage.proto)
 - [Shairport Sync AirPlay 2 reverse command discussion](https://github.com/mikebrady/shairport-sync/discussions/2262)
 - [OwnTone MediaRemote interoperability notes](https://github.com/owntone/owntone-server/issues/1348)
 - [Apple Protocols AirPlay reference](https://apple-protocols.dev/reference/airplay)

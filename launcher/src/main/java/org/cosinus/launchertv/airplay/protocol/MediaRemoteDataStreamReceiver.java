@@ -70,6 +70,8 @@ final class MediaRemoteDataStreamReceiver {
     private volatile boolean outputDeviceSelected = true;
     /** Last connection state reported by the sender (MRP Playing/Paused/Stopped). */
     private int playbackState = 2;
+    /** Group identifier from ConfigureConnectionMessage, when the sender supplies one. */
+    private volatile String mediaRemoteGroupId;
 
     MediaRemoteDataStreamReceiver(byte[] sharedSecret, long seed, InetAddress expectedPeer,
             String receiverName, String receiverIdentifier, Listener listener) throws IOException {
@@ -339,6 +341,7 @@ final class MediaRemoteDataStreamReceiver {
         byte[] clientUpdatesConfig = null;
         byte[] modifyOutputContext = null;
         byte[] removeOutputDevices = null;
+        byte[] configureConnection = null;
         boolean playbackQueueRequest = false;
         while (reader.hasNext()) {
             Field field = reader.next();
@@ -369,6 +372,9 @@ final class MediaRemoteDataStreamReceiver {
             } else if (field.number == 70 && field.wireType == 2) {
                 // REMOVE_OUTPUT_DEVICES_MESSAGE extension.
                 removeOutputDevices = field.bytes;
+            } else if (field.number == 94 && field.wireType == 2) {
+                // CONFIGURE_CONNECTION_MESSAGE extension.
+                configureConnection = field.bytes;
             }
         }
         if (type == 1 && sendCommand != null) {
@@ -410,6 +416,11 @@ final class MediaRemoteDataStreamReceiver {
         } else if (type == 66 && removeOutputDevices != null) {
             handleRemoveOutputDevices(removeOutputDevices);
             return null;
+        } else if (type == 120 && configureConnection != null) {
+            // ConfigureConnectionMessage is sent without a length prefix by
+            // some clients and is a fire-and-forget group assignment.
+            handleConfigureConnection(configureConnection);
+            return null;
         } else if (type == 24) {
             // Remote clients request a keyboard session during normal MRP
             // bootstrap. The launcher has no text input surface, but the
@@ -428,6 +439,25 @@ final class MediaRemoteDataStreamReceiver {
             return emptyResult(identifier);
         }
         return null;
+    }
+
+    /** Records the sender's MRP group assignment for diagnostics and reconnects. */
+    private void handleConfigureConnection(byte[] data) {
+        ProtoReader reader = new ProtoReader(data);
+        String groupId = null;
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null) {
+                return;
+            }
+            if (field.number == 1 && field.wireType == 2) {
+                groupId = new String(field.bytes, UTF8);
+                break;
+            }
+        }
+        mediaRemoteGroupId = groupId;
+        ReceiverLog.i(TAG, "MediaRemote group configured: "
+                + (groupId == null || groupId.length() == 0 ? "none" : groupId));
     }
 
     /** Applies the local endpoint portion of a speaker-group modification. */
@@ -1049,6 +1079,11 @@ final class MediaRemoteDataStreamReceiver {
         writeStringField(descriptor, 1, receiverName);
         writeStringField(descriptor, 2, receiverIdentifier);
         writeStringField(descriptor, 4, "MTGA-Legacy");
+        String groupId = mediaRemoteGroupId;
+        if (groupId != null && groupId.length() > 0) {
+            writeStringField(descriptor, 3, groupId); // groupID
+            writeStringField(descriptor, 51, groupId); // airPlayGroupID
+        }
         writeVarintField(descriptor, 7, 1); // isRemoteControllable
         writeVarintField(descriptor, 9, 0); // isGroupable
         writeVarintField(descriptor, 10, 1); // DeviceType.AirPlay
