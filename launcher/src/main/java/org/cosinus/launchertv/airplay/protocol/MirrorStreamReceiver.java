@@ -101,7 +101,11 @@ final class MirrorStreamReceiver {
             if (expectedPeer != null && !expectedPeer.equals(socket.getInetAddress())) {
                 ReceiverLog.w(TAG, "Rejecting mirroring connection from "
                         + socket.getInetAddress().getHostAddress());
-                socket.close();
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                    // A rejected peer must not terminate the listener for the valid sender.
+                }
                 continue;
             }
             Socket previous = connection;
