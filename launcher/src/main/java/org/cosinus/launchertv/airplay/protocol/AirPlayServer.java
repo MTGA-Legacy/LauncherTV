@@ -1932,8 +1932,13 @@ public final class AirPlayServer {
                 ReceiverLog.i(TAG, "AirPlay relay=" + senderSupportsRelay
                         + " multiSelect=" + multiSelectAirPlay);
             }
-            String timingProtocol = stringValue(body.get("timingProtocol"), "");
-            ptpSession = "PTP".equalsIgnoreCase(timingProtocol);
+            // Native AirPlay 2 sends timingProtocol in the session SETUP and
+            // omits it from the following stream SETUP.  Preserve the session
+            // choice when the second request only contains streams[].
+            if (body.containsKey("timingProtocol")) {
+                String timingProtocol = stringValue(body.get("timingProtocol"), "");
+                ptpSession = "PTP".equalsIgnoreCase(timingProtocol);
+            }
             if (ptpSession && ptpTimingReceiver == null) {
                 try {
                     ptpTimingReceiver = new PtpTimingReceiver(socket.getInetAddress(), clockIdentifier(),
@@ -1999,7 +2004,7 @@ public final class AirPlayServer {
                 String clientName = stringValue(body.get("name"), "AirPlay client");
                 String clientModel = stringValue(body.get("model"), "");
                 int clientTimingPort = (int) longValue(body.get("timingPort"));
-                if (clientTimingPort > 0 && timingClient == null) {
+                if (!ptpSession && clientTimingPort > 0 && timingClient == null) {
                     timingClient = new TimingClient(socket.getInetAddress(), clientTimingPort);
                     timingClient.start();
                     reply.put("timingPort", (long) timingClient.localPort());
