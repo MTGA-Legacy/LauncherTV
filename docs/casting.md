@@ -39,8 +39,9 @@ SSDP 会响应 `ssdp:all`、`upnp:rootdevice`、`MediaRenderer:1`，以及常见
 ### DIAL 应用发现
 
 SSDP 同时响应 `urn:dial-multiscreen-org:service:dial:1`，并提供 `/dial/device.xml`、
-`/apps/MTGALauncherTV`。DIAL 客户端可以查询状态、POST 启动桌面或 DELETE 停止应用；它只负责
-发现和启动入口，POST 会打开桌面，DELETE 将应用状态置为 stopped 并停止当前播放；媒体传输仍使用 DLNA 或 AirPlay。
+`/apps/MTGALauncherTV`。DIAL 客户端可以查询状态、POST 启动桌面或 DELETE 停止应用；设备描述的
+HTTP 响应会带 `Application-URL`，首次启动返回 `201 Created` 和 `Location`，重复启动返回 `200 OK`。
+POST 正文会作为 `additionalData` 保留在状态响应中，DELETE 会清除它并停止当前播放；媒体传输仍使用 DLNA 或 AirPlay。
 
 DLNA AVTransport 还提供媒体信息、设备能力、传输设置和当前可用动作查询；RenderingControl 的
 `SetVolume` 会同步到当前 `MediaPlayer` 的左右声道音量。

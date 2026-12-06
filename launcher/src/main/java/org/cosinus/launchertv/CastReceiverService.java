@@ -109,6 +109,7 @@ public class CastReceiverService extends Service {
 	private int volume = 50;
 	private final List<EventSubscription> eventSubscriptions = new ArrayList<EventSubscription>();
 	private volatile boolean dialAppRunning;
+	private volatile String dialAdditionalData = "";
 
 	@Override
 	public void onCreate() {
@@ -606,12 +607,13 @@ public class CastReceiverService extends Service {
 		return null;
 	}
 
-	private String handleDial(String method, String path) {
+	private String handleDial(String method, String path, String body) {
 		if (!("/apps/" + DIAL_APP_NAME).equals(path)) {
 			return null;
 		}
 		if ("POST".equalsIgnoreCase(method)) {
 			dialAppRunning = true;
+			dialAdditionalData = body == null ? "" : body;
 			try {
 				Intent intent = new Intent(this, Launcher.class)
 						.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -623,6 +625,7 @@ public class CastReceiverService extends Service {
 		}
 		if ("DELETE".equalsIgnoreCase(method)) {
 			dialAppRunning = false;
+			dialAdditionalData = "";
 			broadcastCommand(COMMAND_STOP, 0);
 			return "";
 		}
@@ -639,9 +642,12 @@ public class CastReceiverService extends Service {
 
 	private String dialApplicationStatus() {
 		String state = dialAppRunning ? "running" : "stopped";
+		String additionalData = dialAdditionalData;
 		return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
 				+ "<service xmlns=\"urn:dial-multiscreen-org:schemas:dial\">"
 				+ "<name>" + DIAL_APP_NAME + "</name><state>" + state + "</state>"
+				+ (additionalData.length() == 0 ? ""
+						: "<additionalData>" + escapeXml(additionalData) + "</additionalData>")
 				+ "<link rel=\"run\" href=\"/apps/" + DIAL_APP_NAME + "\"/></service>";
 	}
 
@@ -1687,12 +1693,14 @@ public class CastReceiverService extends Service {
 				} else if ("UNSUBSCRIBE".equalsIgnoreCase(method)) {
 					response = handleUnsubscribe(headers);
 				} else if (path.startsWith("/apps/" + DIAL_APP_NAME)) {
-					String dialBody = handleDial(method, path);
+					boolean wasRunning = dialAppRunning;
+					String dialBody = handleDial(method, path, body);
+					boolean created = "POST".equalsIgnoreCase(method) && !wasRunning;
 					response = dialBody == null ? HttpResponse.notFound()
-							: new HttpResponse("POST".equalsIgnoreCase(method) ? 201 : 200,
-								"POST".equalsIgnoreCase(method) ? "Created" : "OK", dialBody,
+							: new HttpResponse(created ? 201 : 200,
+								created ? "Created" : "OK", dialBody,
 								"application/xml; charset=\"utf-8\"");
-					if ("POST".equalsIgnoreCase(method)) {
+					if (created) {
 						response.header("Location", "http://" + localAddress() + ":" + httpPort
 							+ "/apps/" + DIAL_APP_NAME);
 					}
@@ -1700,6 +1708,10 @@ public class CastReceiverService extends Service {
 					String result = handleGet(path);
 					response = result == null ? HttpResponse.notFound()
 							: new HttpResponse(200, "OK", result, "text/xml; charset=\"utf-8\"");
+					if (result != null && "/dial/device.xml".equals(path)) {
+						response.header("Application-URL", "http://" + localAddress() + ":"
+								+ httpPort + "/apps/");
+					}
 				} else if ("POST".equalsIgnoreCase(method) || "SOAPAction".equalsIgnoreCase(method)) {
 					response = new HttpResponse(200, "OK", handleSoap(path, soapAction, body),
 							"text/xml; charset=\"utf-8\"");
