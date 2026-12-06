@@ -278,12 +278,12 @@ final class MediaRemoteDataStreamReceiver {
         }
         if (type == 1 && sendCommand != null) {
             parseSendCommand(sendCommand);
-            return sendCommandResult();
+            return sendCommandResult(identifier);
         } else if (type == 51 && setVolume != null) {
             parseSetVolume(setVolume);
-            return volumeDidChangeResult(listener.currentVolume());
+            return volumeDidChangeResult(listener.currentVolume(), identifier);
         } else if (type == 49 && getVolume != null) {
-            return volumeResult(listener.currentVolume());
+            return volumeResult(listener.currentVolume(), identifier);
         } else if (type == 4 && setState != null) {
             parseSetState(setState);
         } else if (type == 3) {
@@ -466,13 +466,14 @@ final class MediaRemoteDataStreamReceiver {
                 nowPlayingInfo == null ? null : nowPlayingInfo.artwork) : null;
     }
 
-    private byte[] sendCommandResult() {
+    private byte[] sendCommandResult(String identifier) {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         writeVarintField(body, 1, 0); // SendError.NoError
         writeVarintField(body, 2, 0); // HandlerReturnStatus.Success
         ByteArrayOutputStream result = new ByteArrayOutputStream();
         writeVarintField(result, 1, 2); // SEND_COMMAND_RESULT_MESSAGE
         writeBytesField(result, 7, body.toByteArray());
+        addIdentifier(result, identifier);
         return result.toByteArray();
     }
 
@@ -480,9 +481,7 @@ final class MediaRemoteDataStreamReceiver {
     private byte[] emptyResult(String identifier) {
         ByteArrayOutputStream result = new ByteArrayOutputStream();
         writeVarintField(result, 1, 0); // UNKNOWN_MESSAGE / empty acknowledgement
-        if (identifier != null && identifier.length() > 0) {
-            writeStringField(result, 2, identifier);
-        }
+        addIdentifier(result, identifier);
         writeStringField(result, 85, UUID.randomUUID().toString().toUpperCase());
         return result.toByteArray();
     }
@@ -511,35 +510,56 @@ final class MediaRemoteDataStreamReceiver {
         }
         writeVarintField(state, 6, stateValue);
         writeDoubleField(state, 11, appleTimeNow());
+        writeSupportedCommands(state);
+        writeStringField(state, 5, "MTGA LauncherTV");
         writeBytesField(result, 9, state.toByteArray()); // SetStateMessage extension
-        if (identifier != null && identifier.length() > 0) {
-            writeStringField(result, 2, identifier);
-        }
+        addIdentifier(result, identifier);
         writeStringField(result, 85, UUID.randomUUID().toString().toUpperCase());
         return result.toByteArray();
+    }
+
+    private static void addIdentifier(ByteArrayOutputStream out, String identifier) {
+        if (identifier != null && identifier.length() > 0) {
+            writeStringField(out, 2, identifier);
+        }
+    }
+
+    /** SupportedCommands { repeated CommandInfo supportedCommands = 1; }. */
+    private static void writeSupportedCommands(ByteArrayOutputStream state) {
+        int[] commands = new int[] {1, 2, 3, 4, 5, 6, 13, 14, 15, 16, 18, 19, 45};
+        ByteArrayOutputStream supported = new ByteArrayOutputStream();
+        for (int command : commands) {
+            ByteArrayOutputStream commandInfo = new ByteArrayOutputStream();
+            writeVarintField(commandInfo, 1, command);
+            writeVarintField(commandInfo, 2, 1);
+            writeBytesField(supported, 1, commandInfo.toByteArray());
+        }
+        writeBytesField(state, 2, supported.toByteArray());
     }
 
     private static double appleTimeNow() {
         return System.currentTimeMillis() / 1000.0 - 978307200.0;
     }
 
-    private byte[] volumeResult(float currentVolume) {
+    private byte[] volumeResult(float currentVolume, String identifier) {
         ByteArrayOutputStream result = new ByteArrayOutputStream();
         writeVarintField(result, 1, 50); // GET_VOLUME_RESULT_MESSAGE
         ByteArrayOutputStream volume = new ByteArrayOutputStream();
         float normalized = Math.max(0.0f, Math.min(1.0f, currentVolume));
         writeFixed32Field(volume, 1, Float.floatToIntBits(normalized));
         writeBytesField(result, 54, volume.toByteArray());
+        addIdentifier(result, identifier);
         return result.toByteArray();
     }
 
-    private byte[] volumeDidChangeResult(float currentVolume) {
+    private byte[] volumeDidChangeResult(float currentVolume, String identifier) {
         ByteArrayOutputStream result = new ByteArrayOutputStream();
         writeVarintField(result, 1, 52); // VOLUME_DID_CHANGE_MESSAGE
         ByteArrayOutputStream volume = new ByteArrayOutputStream();
         float normalized = Math.max(0.0f, Math.min(1.0f, currentVolume));
         writeFixed32Field(volume, 1, Float.floatToIntBits(normalized));
         writeBytesField(result, 56, volume.toByteArray());
+        addIdentifier(result, identifier);
         return result.toByteArray();
     }
 

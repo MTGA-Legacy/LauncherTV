@@ -15,6 +15,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -365,6 +367,8 @@ public final class AirPlayServer {
         boolean mirrorStreamConnectionsList;
         float audioVolumeDb = -15.0f;
         NowPlayingInfo nowPlayingInfo;
+        /** Sender-declared MediaRemote command numbers; null means not advertised yet. */
+        Set<Integer> senderSupportedMediaRemoteCommands;
         boolean announcedClient;
         boolean recorded;
         boolean ptpSession;
@@ -523,6 +527,11 @@ public final class AirPlayServer {
         synchronized void sendMediaRemoteCommand(int commandNumber) {
             if (eventOutput == null || eventSocket == null || closed) {
                 ReceiverLog.d(TAG, "AirPlay remote command dropped without event channel: " + commandNumber);
+                return;
+            }
+            if (senderSupportedMediaRemoteCommands != null
+                    && !senderSupportedMediaRemoteCommands.contains(commandNumber)) {
+                ReceiverLog.d(TAG, "AirPlay remote command not advertised by sender: " + commandNumber);
                 return;
             }
             Map<String, Object> command = new LinkedHashMap<>();
@@ -1092,6 +1101,10 @@ public final class AirPlayServer {
                     listener.onNowPlaying(nowPlayingInfo);
                     return;
                 }
+                if ("updateMRSupportedCommands".equals(type)) {
+                    updateSupportedMediaRemoteCommands(command);
+                    return;
+                }
                 if ("updateMRPlaybackState".equals(type)) {
                     nowPlayingInfo = AirPlayMetadata.parseMediaRemote(command, nowPlayingInfo);
                     listener.onNowPlaying(nowPlayingInfo);
@@ -1181,6 +1194,42 @@ public final class AirPlayServer {
             } catch (RuntimeException error) {
                 ReceiverLog.w(TAG, "Invalid AirPlay MediaRemote command", error);
             }
+        }
+
+        /** Stores the sender's enabled MediaRemote command numbers from its plist update. */
+        private void updateSupportedMediaRemoteCommands(Map<String, Object> command) {
+            Object params = command.get("params");
+            if (!(params instanceof Map)) {
+                return;
+            }
+            Object values = ((Map<?, ?>) params).get("mrSupportedCommandsFromSender");
+            if (!(values instanceof List)) {
+                return;
+            }
+            Set<Integer> supported = new HashSet<>();
+            for (Object item : (List<?>) values) {
+                Map<?, ?> info = null;
+                if (item instanceof Map) {
+                    info = (Map<?, ?>) item;
+                } else if (item instanceof byte[]) {
+                    try {
+                        info = BinaryPropertyList.parseDictionary((byte[]) item);
+                    } catch (RuntimeException error) {
+                        ReceiverLog.w(TAG, "Ignoring malformed MediaRemote command descriptor", error);
+                    }
+                }
+                if (info == null) {
+                    continue;
+                }
+                Object commandNumber = info.get("kCommandInfoCommandKey");
+                Object enabled = info.get("kCommandInfoEnabledKey");
+                if (commandNumber instanceof Number
+                        && (!(enabled instanceof Boolean) || ((Boolean) enabled).booleanValue())) {
+                    supported.add(((Number) commandNumber).intValue());
+                }
+            }
+            senderSupportedMediaRemoteCommands = supported;
+            ReceiverLog.i(TAG, "AirPlay sender MediaRemote commands=" + supported);
         }
 
         /** Applies commands received over the AirPlay 2 type 130 MRP channel. */
