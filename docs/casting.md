@@ -66,6 +66,7 @@ AirPlay 2 的 `POST /feedback` 会返回当前音频、镜像流的端口和
 AirPlay 2 远程控制会先以 type 130 建立独立的 MediaRemote 数据端口。该端口使用
 HAP DataStream 密钥和 32 字节数据帧，载荷中的 MRP protobuf 命令会接入现有播放、
 暂停、停止、绝对跳转、15/30 秒快进快退、相对跳转和音量回调；`POST /feedback` 会持续返回该端口，便于发送端重连。
+收到 MediaRemote 的停止状态时会释放原生音频、URL 视频和图片会话；播放与暂停状态会同步到当前活动媒体路径。
 事件通道完成初始 `updateInfo` 响应后保持加密长连接。电视端媒体按键会通过该通道发送 `modernMediaRemoteCommand`，可反向控制发送端的播放、暂停、停止、上一首和下一首；发送端的播放状态与元数据仍通过主控制通道上报。
 
 该服务不实现 Miracast，也不修改系统投屏应用。卸载 MTGA LauncherTV 会同时移除其投屏服务。

@@ -17,6 +17,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 2 HAP 镜像视频 ChaCha20-Poly1305（128 字节视频头作为 AAD、逐帧 nonce）和旧 AES-CTR 兼容路径；
 - AirPlay 2 `updateMRNowPlayingInfo` / `updateMRPlaybackState` 正在播放信息，以及 AirPlay 1 DMAP 标题、艺术家、专辑、封面和 `progress: start/curr/end` RTP 进度；元数据会进入后台服务状态通知；
 - AirPlay 2 type 130 MediaRemote 数据通道：SETUP 返回独立 `dataPort`，使用 `DataStream-Salt` 派生 HAP 帧密钥，解析长度前缀的 MRP protobuf，支持播放、暂停、停止、切换、绝对跳转、15/30 秒快进快退、带 `skipInterval` 的相对跳转和音量命令；未知消息会确认后忽略；
+- MediaRemote 的 `updateMRPlaybackState` 和 type 130 `SET_STATE_MESSAGE` 会分别处理播放、暂停、停止状态；停止状态会释放当前原生音频、URL 视频和图片会话，避免发送端已停止而电视仍保留旧播放流；
 - AirPlay 2 事件通道在完成 `updateInfo` 握手后保持加密长连接；电视端的媒体播放、暂停、停止、上一首和下一首按键会通过同一通道发送 `modernMediaRemoteCommand` 回发送端。发送端发来的 `updateMRNowPlayingInfo`、`updateMRSupportedCommands` 和 `updateMRPlaybackState` 仍在主控制通道解析。
 - Android `MediaCodec`、`AudioTrack` 硬件/系统解码。
 

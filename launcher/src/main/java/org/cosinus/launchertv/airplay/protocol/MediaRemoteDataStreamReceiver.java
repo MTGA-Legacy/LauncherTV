@@ -325,12 +325,16 @@ final class MediaRemoteDataStreamReceiver {
                 return;
             }
             if (field.number == 6 && field.wireType == 0) {
-                // PlaybackState: Playing=1, Paused=2, Stopped=3.
+                // The published MRP schema defines Playing=1 and Paused=2.
+                // Some senders also emit the MediaRemote stopped value (3),
+                // which is safe to translate to the receiver stop command.
                 int state = (int) field.varint;
                 if (state == 1) {
                     listener.onCommand(1, null, null, null);
-                } else if (state == 2 || state == 3) {
+                } else if (state == 2) {
                     listener.onCommand(2, null, null, null);
+                } else if (state == 3) {
+                    listener.onCommand(4, null, null, null);
                 }
             }
         }

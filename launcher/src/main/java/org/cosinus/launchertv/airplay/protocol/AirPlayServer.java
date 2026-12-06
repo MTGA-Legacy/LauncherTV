@@ -1095,8 +1095,11 @@ public final class AirPlayServer {
                 if ("updateMRPlaybackState".equals(type)) {
                     nowPlayingInfo = AirPlayMetadata.parseMediaRemote(command, nowPlayingInfo);
                     listener.onNowPlaying(nowPlayingInfo);
-                    if (hasNativeAudioStream()) {
-                        listener.onAudioRate(nowPlayingInfo.playbackRate);
+                    int playbackState = mediaRemotePlaybackState(command);
+                    if (playbackState == 3) {
+                        stopRemotePlayback();
+                    } else if (playbackState == 1 || playbackState == 2 || playbackState == 4) {
+                        applyPlaybackRateToActiveMedia(playbackState == 1 ? 1.0f : 0.0f);
                     }
                     return;
                 }
@@ -1169,10 +1172,7 @@ public final class AirPlayServer {
                     // the Apple remote channel synchronized instead of dropping it.
                     ReceiverLog.i(TAG, "AirPlay track command " + value + " has no local queue");
                 } else if ("stop".equals(value)) {
-                    updateLocalPlaybackRate(0.0f);
-                    stopStreams();
-                    listener.onVideoUrlStopped();
-                    listener.onPhotoStopped();
+                    stopRemotePlayback();
                 }
             } catch (RuntimeException error) {
                 ReceiverLog.w(TAG, "Invalid AirPlay MediaRemote command", error);
@@ -1213,10 +1213,7 @@ public final class AirPlayServer {
                         }
                         break;
                     case 4: // Stop
-                        updateLocalPlaybackRate(0.0f);
-                        stopStreams();
-                        listener.onVideoUrlStopped();
-                        listener.onPhotoStopped();
+                        stopRemotePlayback();
                         break;
                     case 45: // SeekToPlaybackPosition
                         if (positionSeconds != null) {
@@ -1267,6 +1264,43 @@ public final class AirPlayServer {
             } else {
                 listener.onVideoUrlScrub(seconds);
             }
+        }
+
+        /** Applies a sender playback state to whichever local media path is active. */
+        private void applyPlaybackRateToActiveMedia(float rate) {
+            updateLocalPlaybackRate(rate);
+            if (hasNativeAudioStream()) {
+                listener.onAudioRate(rate);
+            } else {
+                listener.onVideoUrlRate(rate);
+            }
+        }
+
+        /** Stops native audio, URL playback and still images for an explicit sender stop. */
+        private void stopRemotePlayback() {
+            updateLocalPlaybackRate(0.0f);
+            stopStreams();
+            listener.onVideoUrlStopped();
+            listener.onPhotoStopped();
+        }
+
+        /** Reads the MediaRemote playback state from either supported plist nesting shape. */
+        private int mediaRemotePlaybackState(Map<String, Object> command) {
+            Object params = command.get("params");
+            if (!(params instanceof Map)) {
+                return -1;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> outer = (Map<String, Object>) params;
+            Object nested = outer.get("params");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> values = nested instanceof Map
+                    ? (Map<String, Object>) nested : outer;
+            Object state = values.get("mrPlaybackState");
+            if (!(state instanceof Number)) {
+                state = values.get("playbackState");
+            }
+            return state instanceof Number ? ((Number) state).intValue() : -1;
         }
 
         private void updateLocalPlaybackRate(float rate) {
