@@ -372,6 +372,13 @@ public final class AirPlayServer {
             this.pairing = new LegacyPairing(configuration.identitySeed);
         }
 
+        /** Only the current RTSP owner may control the active media session. */
+        private boolean isStreamingOwner() {
+            synchronized (AirPlayServer.this) {
+                return streamingConnection == this && !closed;
+            }
+        }
+
         void run() {
             ReceiverLog.i(TAG, "Connection from " + remoteAddress);
             try {
