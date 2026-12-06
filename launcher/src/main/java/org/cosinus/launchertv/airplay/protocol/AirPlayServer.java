@@ -819,6 +819,11 @@ public final class AirPlayServer {
                 response.header("Connection", "Upgrade");
             } else if (method.equals("GET") && path.equals("/server-info")) {
                 response.body("text/x-apple-plist+xml", serverInfoXml().getBytes(Charset.forName("UTF-8")));
+            } else if (method.equals("GET") && path.equals("/playback-info")) {
+                // AirPlay URL senders probe this endpoint before POST /play.  A
+                // ready response keeps Safari and native media clients from
+                // treating the receiver as an unavailable player.
+                response.body("text/x-apple-plist+xml", playbackInfoXml().getBytes(Charset.forName("UTF-8")));
             } else if (method.equals("GET") && path.equals("/slideshow-features")) {
                 response.body("text/x-apple-plist+xml", ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                         + "<plist version=\"1.0\"><dict><key>themes</key><array/></dict></plist>\n").getBytes(ASCII));
@@ -1764,6 +1769,25 @@ public final class AirPlayServer {
                     + "<key>model</key><string>" + ReceiverConfiguration.MODEL + "</string>"
                     + "<key>protovers</key><string>1.0</string>"
                     + "<key>srcvers</key><string>" + ReceiverConfiguration.SOURCE_VERSION + "</string>"
+                    + "</dict></plist>\n";
+        }
+
+        private String playbackInfoXml() {
+            double duration = nowPlayingInfo == null ? 0.0 : nowPlayingInfo.durationSeconds;
+            double position = nowPlayingInfo == null ? 0.0 : nowPlayingInfo.elapsedSeconds;
+            float rate = nowPlayingInfo == null ? 0.0f : nowPlayingInfo.playbackRate;
+            String uuid = sessionIdentifier;
+            return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+                    + "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+                    + "<plist version=\"1.0\"><dict>"
+                    + "<key>readyToPlay</key><true/>"
+                    + "<key>uuid</key><string>" + uuid + "</string>"
+                    + "<key>duration</key><real>" + Double.toString(duration) + "</real>"
+                    + "<key>position</key><real>" + Double.toString(position) + "</real>"
+                    + "<key>rate</key><real>" + Float.toString(rate) + "</real>"
+                    + "<key>playbackBufferEmpty</key><false/>"
+                    + "<key>playbackLikelyToKeepUp</key><true/>"
                     + "</dict></plist>\n";
         }
 

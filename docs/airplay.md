@@ -10,6 +10,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 
 - iPhone、iPad 和 Mac 的 AirPlay 1 屏幕镜像（H.264）；
 - AirPlay `/play` 视频 URL 接收（MP4、设备支持的 HLS/HTTP 流）；
+- AirPlay URL 播放会响应 `GET /playback-info`，在 `POST /play` 前向发送端报告可播放状态、位置和速率；
 - AAC-ELD、AAC-LC、ALAC、PCM 音频；
 - AirPlay 图片；
 - Legacy Pairing、FairPlay SAP v1 和 AirPlay timing；
