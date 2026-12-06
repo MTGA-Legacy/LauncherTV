@@ -34,6 +34,9 @@ public final class AirPlayServer {
     private static final String TAG = "AirPlayServer";
     private static final Charset ASCII = Charset.forName("US-ASCII");
     private static final int MAXIMUM_CONNECTIONS = 16;
+    /** AirPlay photo preloading is session scoped; keep a small LRU in memory. */
+    private static final int MAXIMUM_CACHED_PHOTOS = 8;
+    private static final long MAXIMUM_CACHED_PHOTO_BYTES = 24L * 1024L * 1024L;
 
     private final ReceiverConfiguration configuration;
     private final ReceiverListener listener;
@@ -62,6 +65,9 @@ public final class AirPlayServer {
     private String pairingPin;
     /** At most one audio stream may feed the speaker, whichever connection set it up. */
     private AudioStreamReceiver activeAudioReceiver;
+    private final Map<String, byte[]> cachedPhotos = new LinkedHashMap<String, byte[]>(
+            16, 0.75f, true);
+    private long cachedPhotoBytes;
     /** Separate from the server lock, which is taken before connection locks; this one is taken after. */
     private final Object audioLock = new Object();
 
@@ -385,8 +391,44 @@ public final class AirPlayServer {
             // Close the old control connection as well as its media sockets. This prevents
             // a stale sender from issuing /stop, /rate or /scrub after takeover.
             previous.close();
+            clearCachedPhotos();
         }
         streamingConnection = connection;
+    }
+
+    /** Stores one JPEG asset for AirPlay's cacheOnly/displayCached photo flow. */
+    private synchronized void cachePhoto(String assetKey, byte[] image) {
+        if (assetKey == null || assetKey.length() == 0 || image == null || image.length == 0
+                || image.length > MAXIMUM_CACHED_PHOTO_BYTES) {
+            return;
+        }
+        byte[] previous = cachedPhotos.remove(assetKey);
+        if (previous != null) {
+            cachedPhotoBytes -= previous.length;
+        }
+        cachedPhotos.put(assetKey, image.clone());
+        cachedPhotoBytes += image.length;
+        while (cachedPhotos.size() > MAXIMUM_CACHED_PHOTOS
+                || cachedPhotoBytes > MAXIMUM_CACHED_PHOTO_BYTES) {
+            java.util.Iterator<Map.Entry<String, byte[]>> iterator = cachedPhotos.entrySet().iterator();
+            if (!iterator.hasNext()) {
+                break;
+            }
+            Map.Entry<String, byte[]> eldest = iterator.next();
+            cachedPhotoBytes -= eldest.getValue().length;
+            iterator.remove();
+        }
+    }
+
+    /** Returns a copy so the protocol layer never exposes its mutable cache entry. */
+    private synchronized byte[] cachedPhoto(String assetKey) {
+        byte[] image = assetKey == null ? null : cachedPhotos.get(assetKey);
+        return image == null ? null : image.clone();
+    }
+
+    private synchronized void clearCachedPhotos() {
+        cachedPhotos.clear();
+        cachedPhotoBytes = 0;
     }
 
     private void activateAudioReceiver(AudioStreamReceiver receiver) {
@@ -572,6 +614,7 @@ public final class AirPlayServer {
             } catch (IOException ignored) {
             }
             boolean wasStreaming = stopStreams();
+            clearCachedPhotos();
             if (releaseStreaming(this) || wasStreaming) {
                 listener.onClientDisconnected();
             }
@@ -913,6 +956,7 @@ public final class AirPlayServer {
                     stopStreams();
                     listener.onVideoUrlStopped();
                     listener.onPhotoStopped();
+                    clearCachedPhotos();
                 }
             } else if (method.equals("POST") && path.equals("/rate")) {
                 if (isStreamingOwner()) handleVideoRate(request);
@@ -934,11 +978,22 @@ public final class AirPlayServer {
                         + "<plist version=\"1.0\"><dict><key>themes</key><array/></dict></plist>\n").getBytes(ASCII));
             } else if (method.equals("PUT") && path.startsWith("/photo")) {
                 String action = request.header("X-Apple-AssetAction");
-                if (request.body.length > 0 && (action == null || !action.equals("cacheOnly"))) {
+                String assetKey = request.header("X-Apple-AssetKey");
+                if ("cacheOnly".equals(action)) {
+                    // Photo caching is a two-step AirPlay operation: the sender uploads
+                    // the JPEG once, then asks us to display it later by asset key.
+                    cachePhoto(assetKey, request.body);
+                } else if ("displayCached".equals(action)) {
+                    byte[] cached = cachedPhoto(assetKey);
+                    if (cached == null) {
+                        response.status(412, "Precondition Failed");
+                    } else {
+                        claimStreaming(this);
+                        listener.onPhoto(cached);
+                    }
+                } else if (request.body.length > 0) {
                     claimStreaming(this);
                     listener.onPhoto(request.body);
-                } else if ("displayCached".equals(action)) {
-                    response.status(412, "Precondition Failed");
                 }
             } else {
                 ReceiverLog.i(TAG, "Unhandled request " + method + " " + path + " " + request.protocol);
@@ -1712,6 +1767,7 @@ public final class AirPlayServer {
             stopStreams();
             listener.onVideoUrlStopped();
             listener.onPhotoStopped();
+            clearCachedPhotos();
         }
 
         /** Reads the MediaRemote playback state from either supported plist nesting shape. */

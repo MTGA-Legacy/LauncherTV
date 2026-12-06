@@ -13,6 +13,8 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay URL 播放会响应 `GET /playback-info`，在 `POST /play` 前向发送端报告可播放状态、位置和速率；
 - AAC-ELD、AAC-LC、ALAC、PCM 音频；
 - AirPlay 图片；
+- AirPlay 图片预加载：按 `X-Apple-AssetKey` 缓存 `cacheOnly` JPEG，后续
+  `displayCached` 直接复用；缓存按会话清理，并限制为最多 8 张、总计 24 MiB，避免长期占用 API 19 堆内存；
 - Legacy Pairing、FairPlay SAP v1 和 AirPlay timing；
 - AirPlay 2 实验性 HAP Pair-Setup/Pair-Verify、HKDF 和 ChaCha20-Poly1305 控制通道；
 - AirPlay 2 HAP 镜像视频 ChaCha20-Poly1305（128 字节视频头作为 AAD、逐帧 nonce）和旧 AES-CTR 兼容路径；
