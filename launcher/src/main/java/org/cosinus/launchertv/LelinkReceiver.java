@@ -1298,6 +1298,9 @@ public final class LelinkReceiver {
 			String target = first[1];
 			int question = target.indexOf('?');
 			request.path = question < 0 ? target : target.substring(0, question);
+			while (request.path.length() > 1 && request.path.endsWith("/")) {
+				request.path = request.path.substring(0, request.path.length() - 1);
+			}
 			if (question >= 0) {
 				String[] parameters = target.substring(question + 1).split("&");
 				for (String parameter : parameters) {

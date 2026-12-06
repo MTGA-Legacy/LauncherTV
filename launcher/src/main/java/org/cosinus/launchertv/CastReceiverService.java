@@ -971,7 +971,7 @@ public class CastReceiverService extends Service {
 		if (matcher.find()) {
 			try {
 				long seconds = Long.parseLong(matcher.group(1));
-				return Math.max(60, Math.min(86400, seconds)) * 1000L;
+				return Math.max(1, Math.min(86400, seconds)) * 1000L;
 			} catch (NumberFormatException ignored) {
 				// Use the standard default below.
 			}
@@ -1164,6 +1164,12 @@ public class CastReceiverService extends Service {
 	private String commonStateVariables() {
 		return "<stateVariable sendEvents=\"no\" multicast=\"no\">"
 				+ "<name>A_ARG_TYPE_InstanceID</name><dataType>ui4</dataType></stateVariable>"
+				+ "<stateVariable sendEvents=\"no\"><name>A_ARG_TYPE_String</name>"
+				+ "<dataType>string</dataType></stateVariable>"
+				+ "<stateVariable sendEvents=\"no\"><name>AVTransportURI</name>"
+				+ "<dataType>uri</dataType></stateVariable>"
+				+ "<stateVariable sendEvents=\"no\"><name>AVTransportURIMetaData</name>"
+				+ "<dataType>string</dataType></stateVariable>"
 				+ "<stateVariable sendEvents=\"yes\"><name>LastChange</name>"
 				+ "<dataType>string</dataType></stateVariable>"
 				+ "<stateVariable sendEvents=\"yes\"><name>Volume</name>"
@@ -1663,6 +1669,9 @@ public class CastReceiverService extends Service {
 				int queryStart = path.indexOf('?');
 				if (queryStart >= 0) {
 					path = path.substring(0, queryStart);
+				}
+				while (path.length() > 1 && path.endsWith("/")) {
+					path = path.substring(0, path.length() - 1);
 				}
 				String soapAction = "";
 				int length = 0;
