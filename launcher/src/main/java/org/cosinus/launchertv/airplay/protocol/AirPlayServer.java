@@ -348,8 +348,6 @@ public final class AirPlayServer {
         boolean audioUsesStreamConnections;
         /** AirPlay sends this as a list of connection dictionaries on modern clients. */
         boolean audioStreamConnectionsList;
-        /** Whether the mirror stream used the modern connection layout. */
-        boolean mirrorUsesStreamConnections;
         /** Whether the mirror stream used the list-of-dictionaries layout. */
         boolean mirrorStreamConnectionsList;
         float audioVolumeDb;
@@ -550,7 +548,6 @@ public final class AirPlayServer {
                 audioFormat = 0;
             }
             if (mirrorReceiver == null) {
-                mirrorUsesStreamConnections = false;
                 mirrorStreamConnectionsList = false;
             }
             if (timingClient != null) {
@@ -1318,7 +1315,6 @@ public final class AirPlayServer {
                     if (type == 110) {
                         mirrorStreamId = streamId(stream.get("streamID"));
                         Object requestedConnections = stream.get("streamConnections");
-                        mirrorUsesStreamConnections = hasStreamConnections(requestedConnections);
                         mirrorStreamConnectionsList = requestedConnections instanceof List;
                         long connectionIdentifier = longValue(stream.get("streamConnectionID"));
                         if (connectionIdentifier == 0) {
@@ -1819,13 +1815,13 @@ public final class AirPlayServer {
                 }
                 if (audioReceiver == null && bufferedAudioReceiver == null) {
                     audioUsesStreamConnections = false;
+                    audioStreamConnectionsList = false;
                     audioStreamId = 0;
                     audioBufferSize = 0;
                     audioFormat = 0;
                 }
                 if (mirrorReceiver == null) {
                     mirrorStreamId = 0;
-                    mirrorUsesStreamConnections = false;
                     mirrorStreamConnectionsList = false;
                 }
                 // The event channel belongs to the media session. Release it

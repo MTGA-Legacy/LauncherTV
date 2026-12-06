@@ -184,7 +184,7 @@ final class PtpTimingReceiver {
                 }
             } else if (length >= 44) {
                 long remoteTime = readTimestamp(buffer, 34) + correction;
-                mapper.observe(clockId, remoteTime, receive.monoNanos);
+                mapper.observeOffset(clockId, receive.wallNanos - remoteTime, receive.monoNanos);
             }
         }
     }
@@ -223,7 +223,8 @@ final class PtpTimingReceiver {
             pendingSync = null;
         }
         if (sync == null) return;
-        long remoteTime = readTimestamp(packet, 34) + sync.correctionNanos;
+        long remoteTime = readTimestamp(packet, 34) + sync.correctionNanos
+                + correctionNanos(packet);
         ClockSample delaySend = ClockSample.now();
         synchronized (sampleLock) {
             pendingDelay = new PendingDelay(sequence, sync.clockId, remoteTime,
@@ -241,6 +242,12 @@ final class PtpTimingReceiver {
             pendingDelay = null;
         }
         if (delay == null) return;
+        if (readLong(packet, 20) != delay.clockId) {
+            return;
+        }
+        if (readLong(packet, 44) != localClockId) {
+            return;
+        }
         long remoteReceive = readTimestamp(packet, 34) + correctionNanos(packet);
         ClockSample receive = ClockSample.now();
         long ptpOffset = ((delay.localSyncReceiveWallNanos - delay.remoteSyncNanos)
@@ -289,11 +296,12 @@ final class PtpTimingReceiver {
         for (int i = 0; i < 6; i++) {
             seconds = (seconds << 8) | (data[offset + i] & 0xFFL);
         }
-        long nanos = ((data[offset + 6] & 0xFFL) << 24)
+        long fraction = ((data[offset + 6] & 0xFFL) << 24)
                 | ((data[offset + 7] & 0xFFL) << 16)
                 | ((data[offset + 8] & 0xFFL) << 8)
                 | (data[offset + 9] & 0xFFL);
-        return seconds * 1000000000L + nanos;
+        long nanos = (fraction * NANOS_PER_SECOND) >>> 32;
+        return seconds * NANOS_PER_SECOND + nanos;
     }
 
     private static long wallClockNanosAt(long monoNanos) {
@@ -302,7 +310,7 @@ final class PtpTimingReceiver {
 
     private static void writeTimestamp(byte[] data, int offset, long nanos) {
         long seconds = nanos / 1000000000L;
-        long fraction = nanos % 1000000000L;
+        long fraction = ((nanos % NANOS_PER_SECOND) << 32) / NANOS_PER_SECOND;
         for (int i = 5; i >= 0; i--) {
             data[offset + i] = (byte) seconds;
             seconds >>>= 8;

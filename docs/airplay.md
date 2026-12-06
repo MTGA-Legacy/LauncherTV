@@ -30,7 +30,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - URL 视频播放依赖电视系统 `MediaPlayer` 的格式、网络和 DRM 能力；
 - Transient 会话的 SRP 共享密钥已用于 FairPlay 媒体会话派生；音频/镜像是否能被具体 Apple 客户端接受仍需真实设备验证；
 - AirPlay 2 ChaCha20-Poly1305 音频使用 `shk` 的前 32 字节作为密钥，兼容发送端提供的 64 字节瞬时配对材料；
-- AirPlay 能力声明现在打开已实现的 buffered audio、PTP timing、现代 `streamConnections` 和 RFC2198 冗余；HEVC 仍关闭，避免 API 19 渲染器选择未实现的编码路径；实时 RTP 的 RFC2198 清晰头会在解密前剥离，随后只把主帧送入解码器；
+- AirPlay 能力声明现在打开已实现的 buffered audio、PTP timing、现代 `streamConnections` 和 RFC2198 冗余；`streamConnections` 同时兼容旧字典和公开实现使用的字典数组，并返回 RTP、RTCP、MediaDataControl 端口；HEVC 仍关闭，避免 API 19 渲染器选择未实现的编码路径；实时 RTP 的 RFC2198 清晰头会在解密前剥离，随后只把主帧送入解码器；
 - AirPlay 2 每个 HTTP/RTSP 响应都会带接收端单调时钟时间和实际处理耗时；音频控制通道会解析 `0xD7` PTP announce，并在时钟身份匹配且样本新鲜时把 `SETRATEANCHORTIME` 的 network time 估算到本机播放时刻，否则回退到收到命令时的本机锚点；该单向估算仍有网络延迟误差；
 - AirPlay 2 加密事件通道按 RTSP 会话持有并随会话关闭，`play`/`paus` 会控制原生音频播放，`stop` 会结束当前镜像和音频接收流；`spos` 会清空原生音频旧缓冲，等待发送端随后的 RTP 时间锚点完成跳转，URL 视频仍转发到系统播放器；
 - 镜像显示 surface 重建后，接收端会通过 AirPlay 2 事件通道发送 `forceKeyFrame`，请求发送端尽快补发 IDR，缩短解码器恢复时的黑屏时间；事件通道不可用时不影响现有投屏链路；
@@ -49,7 +49,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - buffered 音频的 UDP control 端口会持续接收并校验发送端的 AirPlay `0xD7` PTP 时间通知，与实时音频共用时间映射；没有有效通知时仍使用现有的到达时间回退；
 - 实时和 buffered 音频共用可变长度 RTP 头解析，兼容 CSRC、扩展头和 padding；`0xD7` 仍是单向到达时间估算，不能替代完整双向 gPTP；
 - AirPlay 2 PTP 会话按公开接收端约定将 legacy `timingPort` 置零，并在 `timingPeerInfo` 返回接收端地址与时钟标识；双向 gPTP 主从同步、完整媒体时间重排和多房间同步仍未实现，`ClockPorts` 暂不返回。
-- PTP 会话会可选尝试接收标准 UDP 319/320 的 Announce、Sync、Follow_Up 和 Delay_Resp；四时间戳先在 epoch 墙上时钟域计算偏移，再通过进程级墙上/单调时钟锚点转换到媒体时间线。若 API 19 或系统服务拒绝低端口绑定，会记录降级并继续使用 RTP `0xD7`/AirPlay 1 NTP 回退，不改变旧设备启动流程；该可选单会话接收器不能宣称多房间精确同步。
+- PTP 会话会可选尝试接收标准 UDP 319/320 的 Announce、Sync、Follow_Up 和 Delay_Resp；标准时间戳按 48 位秒数和 32 位 2^-32 秒小数解析，四时间戳先在 epoch 墙上时钟域计算偏移，再通过进程级墙上/单调时钟锚点转换到媒体时间线。若 API 19 或系统服务拒绝低端口绑定，会记录降级并继续使用 RTP `0xD7`/AirPlay 1 NTP 回退，不改变旧设备启动流程；该可选单会话接收器不能宣称多房间精确同步。
 - FairPlay DRM 内容（例如 Netflix、Apple TV+）不能保证工作；
 - Miracast、Chromecast 和 Lelink v2 私有加密协议不属于此实现；Lelink v1 接收端见 `docs/lelink.md`；
 - 实际视频编码和 HLS/音频能力仍取决于电视固件的解码器。
