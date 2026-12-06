@@ -20,7 +20,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - type 130 MRP 连接会处理 `DEVICE_INFO_MESSAGE`、`SET_CONNECTION_STATE_MESSAGE`、`CLIENT_UPDATES_CONFIG_MESSAGE`、`GET_KEYBOARD_SESSION_MESSAGE` 和 `GENERIC_MESSAGE` 心跳初始化/保活；收到 `GET_STATE_MESSAGE` 时返回当前播放状态、位置和媒体信息，兼容需要在握手后立即读取状态的发送端；
 - MediaRemote 的 `updateMRPlaybackState` 和 type 130 `SET_STATE_MESSAGE` 会分别处理播放、暂停、停止状态；停止状态会释放当前原生音频、URL 视频和图片会话，避免发送端已停止而电视仍保留旧播放流；
 - type 130 的 `SET_STATE_MESSAGE`/`SET_ARTWORK_MESSAGE` 也会解析标题、艺术家、专辑、时长、进度、播放速率和 JPEG 封面，接入现有后台媒体通知；
-- `SET_STATE_MESSAGE` 还会读取 `PlaybackQueue` 的首个 `ContentItem.artworkData`，兼容把封面随完整播放状态一起发送的客户端；
+- `SET_STATE_MESSAGE` 还会读取 `PlaybackQueue` 的首个 `ContentItem.artworkData`，并响应 `PLAYBACK_QUEUE_REQUEST_MESSAGE` 返回当前状态和 JPEG 封面，兼容把封面随完整播放状态一起发送或按请求获取的客户端；
 - AirPlay 2 事件通道在完成 `updateInfo` 握手后保持加密长连接；电视端的媒体播放、暂停、停止、上一首和下一首按键会通过同一通道发送 `modernMediaRemoteCommand` 回发送端。发送端发来的 `updateMRNowPlayingInfo`、`updateMRSupportedCommands`、`updateMRPlaybackState` 和 `updateMRNowPlayingClient` 在主加密控制通道解析。
 - AirPlay 2 事件通道还处理 Apple 接收端公开的音频控制事件：`dvlc`、`changeRelativeVolume`、`mute`、`unmute`、`duckAudio`、`unduckAudio` 和 `fadeAudio`。音量变化会进入现有 `AudioRenderer`，静音与导航播报压低会保留恢复前的主音量；`durationMs` 当前用于记录协议事件，API 19 播放器采用立即生效的兼容路径。
 - 原生 AirPlay 2 会话 SETUP 中的 `senderSupportsRelay` 与 `isMultiSelectAirPlay` 会被记录，用于兼容 Apple 设备对远程控制发现的能力协商；当前接收端不依赖它们改变已有媒体链路。

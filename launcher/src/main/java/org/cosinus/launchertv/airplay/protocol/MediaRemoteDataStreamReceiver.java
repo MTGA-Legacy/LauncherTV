@@ -262,6 +262,7 @@ final class MediaRemoteDataStreamReceiver {
         byte[] setVolume = null;
         byte[] setState = null;
         byte[] setArtwork = null;
+        boolean playbackQueueRequest = false;
         while (reader.hasNext()) {
             Field field = reader.next();
             if (field == null) {
@@ -281,6 +282,8 @@ final class MediaRemoteDataStreamReceiver {
                 setState = field.bytes;
             } else if (field.number == 10 && field.wireType == 2) {
                 setArtwork = field.bytes;
+            } else if (field.number == 37 && field.wireType == 2) {
+                playbackQueueRequest = true;
             }
         }
         if (type == 1 && sendCommand != null) {
@@ -297,6 +300,10 @@ final class MediaRemoteDataStreamReceiver {
             // GET_STATE is used by newer senders after the type-130 channel is
             // connected.  Returning the current SetStateMessage keeps the
             // sender's control surface synchronized with the receiver.
+            return stateResult(identifier);
+        } else if (type == 32 && playbackQueueRequest) {
+            // A playback queue request is how newer Remote clients fetch
+            // artwork and the current content item after the initial state.
             return stateResult(identifier);
         } else if (type == 15) {
             // DEVICE_INFO is the first MRP handshake message.  Newer Remote
@@ -596,6 +603,15 @@ final class MediaRemoteDataStreamReceiver {
             writeDoubleField(info, 8, appleTimeNow());
             if (nowPlayingInfo.title != null) writeStringField(info, 9, nowPlayingInfo.title);
             writeBytesField(state, 1, info.toByteArray()); // nowPlayingInfo
+            if (nowPlayingInfo.artwork != null && nowPlayingInfo.artwork.length > 0) {
+                ByteArrayOutputStream item = new ByteArrayOutputStream();
+                writeStringField(item, 1, receiverIdentifier);
+                writeBytesField(item, 3, nowPlayingInfo.artwork);
+                ByteArrayOutputStream queue = new ByteArrayOutputStream();
+                writeVarintField(queue, 1, 0); // location
+                writeBytesField(queue, 2, item.toByteArray()); // contentItems[0]
+                writeBytesField(state, 3, queue.toByteArray()); // playbackQueue
+            }
         }
         int stateValue = playbackState;
         if (nowPlayingInfo != null && stateValue != 3) {
