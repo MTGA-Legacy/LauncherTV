@@ -127,14 +127,16 @@ public final class AirPlayServer {
                 socket.setTcpNoDelay(true);
                 socket.setKeepAlive(true);
                 final Connection owner;
+                boolean acceptedForOwner = false;
                 synchronized (this) {
                     owner = streamingConnection;
                     if (owner != null && !owner.closed && owner.acceptsPeer(socket.getInetAddress())) {
                         owner.replaceEventSocket(socket);
+                        acceptedForOwner = true;
                     }
                 }
-                if (owner == null || owner.closed) {
-                    ReceiverLog.w(TAG, "Refusing an AirPlay event channel without an active RTSP session");
+                if (!acceptedForOwner) {
+                    ReceiverLog.w(TAG, "Refusing an AirPlay event channel without a matching RTSP session or peer");
                     continue;
                 }
                 final Socket acceptedSocket = socket;
@@ -169,9 +171,7 @@ public final class AirPlayServer {
             InputStream in = keys == null ? rawIn : new HapFrameInputStream(rawIn, keys[1]);
             OutputStream out = keys == null ? rawOut : new HapFrameOutputStream(rawOut, keys[0]);
             owner.setEventOutput(socket, out);
-            synchronized (owner) {
-                sendEventInfo(out, owner);
-            }
+            owner.sendEventInfoIfRecorded();
             while (running && owner.ownsEventSocket(socket)) {
                 ControlMessage request = ControlMessage.read(in);
                 if (request == null) {
@@ -216,7 +216,7 @@ public final class AirPlayServer {
         command.put("type", "updateInfo");
         command.put("value", owner.receiverInfo(true));
         Map<String, String> headers = new LinkedHashMap<>();
-        headers.put("CSeq", "1");
+        headers.put("CSeq", "0");
         headers.put("Content-Type", "application/x-apple-binary-plist");
         ControlMessage.writeRequest(out, "POST", "/command", "RTSP/1.0", headers,
                 BinaryPropertyList.write(command));
@@ -330,6 +330,7 @@ public final class AirPlayServer {
         private Socket eventSocket;
         private OutputStream eventOutput;
         private int eventSequence;
+        private boolean eventInfoSent;
         final org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay fairPlay =
                 new org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay();
         final HapPairing hapPairing = new HapPairing(configuration.identitySeed,
@@ -370,7 +371,7 @@ public final class AirPlayServer {
         /** Sender-declared MediaRemote command numbers; null means not advertised yet. */
         Set<Integer> senderSupportedMediaRemoteCommands;
         boolean announcedClient;
-        boolean recorded;
+        volatile boolean recorded;
         boolean ptpSession;
         /** Last sender supplied PTP peer list (array for SETPEERS or dictionaries for SETPEERSX). */
         Object timingPeers;
@@ -480,6 +481,7 @@ public final class AirPlayServer {
             eventSocket = replacement;
             eventOutput = null;
             eventSequence = 0;
+            eventInfoSent = false;
             if (previous != null && previous != replacement) {
                 try {
                     previous.close();
@@ -499,9 +501,19 @@ public final class AirPlayServer {
         synchronized void setEventOutput(Socket owner, OutputStream output) {
             if (eventSocket == owner) {
                 eventOutput = output;
-                // CSeq 1 is used by the initial updateInfo request.
-                eventSequence = 2;
+                // The initial updateInfo is CSeq 0. Subsequent receiver initiated
+                // commands use monotonically increasing values starting at 1.
+                eventSequence = 1;
             }
+        }
+
+        /** Sends the mandatory post-RECORD system info update once per event socket. */
+        synchronized void sendEventInfoIfRecorded() throws IOException {
+            if (!recorded || eventInfoSent || eventOutput == null || eventSocket == null || closed) {
+                return;
+            }
+            sendEventInfo(eventOutput, this);
+            eventInfoSent = true;
         }
 
         /** Requests a fresh IDR frame after the display surface is recreated. */
@@ -554,6 +566,7 @@ public final class AirPlayServer {
                 eventSocket = null;
                 eventOutput = null;
                 eventSequence = 0;
+                eventInfoSent = false;
             }
         }
 
@@ -564,6 +577,7 @@ public final class AirPlayServer {
                 eventSocket = null;
                 eventOutput = null;
                 eventSequence = 0;
+                eventInfoSent = false;
             }
             if (current != null) {
                 try {
@@ -686,6 +700,10 @@ public final class AirPlayServer {
                 setup(request, response);
             } else if (method.equals("RECORD")) {
                 recorded = true;
+                // The event channel is established before RECORD on current iOS
+                // clients. The first updateInfo must follow RECORD, so notify
+                // the event writer here instead of sending it on TCP connect.
+                sendEventInfoIfRecorded();
                 // Native AirPlay 2 PTP sessions use the receiver's actual
                 // clock mapping; the legacy profile keeps its historical
                 // 250 ms latency announcement.
@@ -1444,6 +1462,31 @@ public final class AirPlayServer {
                 return info;
             }
             info.put("initialVolume", -15.0);
+            // These fields are part of the post-RECORD updateInfo shape used by
+            // current iOS/macOS senders. They describe the same receiver
+            // capabilities already advertised in /info and keep the event
+            // channel handshake from being mistaken for an incomplete update.
+            info.put("psi", configuration.displayIdentifier());
+            info.put("protocolVersion", "1.1");
+            info.put("volumeControlType", 4L);
+            info.put("canRecordScreenStream", Boolean.FALSE);
+            info.put("hasUDPMirroringSupport", Boolean.TRUE);
+            info.put("screenDemoMode", Boolean.FALSE);
+            info.put("playbackCapabilities", new LinkedHashMap<String, Object>());
+            @SuppressWarnings("unchecked")
+            Map<String, Object> playbackCapabilities = (Map<String, Object>) info.get("playbackCapabilities");
+            playbackCapabilities.put("supportsInterstitials", Boolean.TRUE);
+            playbackCapabilities.put("supportsFPSSecureStop", Boolean.TRUE);
+            playbackCapabilities.put("supportsUIForAudioOnlyContent", Boolean.TRUE);
+            info.put("supportedFormats", new LinkedHashMap<String, Object>());
+            @SuppressWarnings("unchecked")
+            Map<String, Object> supportedFormats = (Map<String, Object>) info.get("supportedFormats");
+            supportedFormats.put("lowLatencyAudioStream", 0L);
+            supportedFormats.put("screenStream", 0x01450000L);
+            supportedFormats.put("audioStream", 0x01450000L);
+            supportedFormats.put("bufferStream", 0x00E00000L);
+            info.put("txtAirPlay", airPlayTxtRecord);
+            info.put("featuresEx", ReceiverConfiguration.FEATURES_TEXT);
 
             List<Object> latencies = new ArrayList<>();
             for (long type : new long[]{100, 101}) {
