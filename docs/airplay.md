@@ -45,7 +45,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 2 buffered type 103 使用大端长度前缀和完整 24 位 RTP wire sequence，支持 `FLUSHBUFFERED` 按 `flushUntilSeq` 或 `flushUntilTS` 丢弃旧缓冲包；`rtptime` 边界会按时间戳处理，不会误当成 sequence；
 - AirPlay 2 buffered type 103 现在处理 `SETRATE`、`GETANCHOR` 和 `SETRATEANCHORTIME`：接收端记录 RTP 与 network time 锚点，并把锚点 plist 返回给发送端；切换或 flush 时清理旧锚点，避免下一首歌沿用过期时间线；
 - buffered 音频 TCP 数据连接断开后会保留监听端口并接受下一条连接，支持切歌、跳转和无线网络重连恢复同一会话；
-- buffered 音频 type 103 的 TCP 数据连接会绑定到创建 RTSP 音频会话的发送端地址，其他主机的连接会被拒绝；只有完成解密并确认有效的音频帧才会更新 RTP 播放锚点，损坏或伪造的数据不会污染后续 `SETRATE`；
+- buffered 音频 type 103 和 MediaDataControl 的 TCP 数据连接会绑定到创建 RTSP 音频会话的发送端地址，其他主机的连接会被拒绝；只有完成解密并确认有效的音频帧才会更新 RTP 播放锚点，损坏或伪造的数据不会污染后续 `SETRATE`；
 - buffered 音频的 UDP control 端口会持续接收并校验发送端的 AirPlay `0xD7` PTP 时间通知，与实时音频共用时间映射；没有有效通知时仍使用现有的到达时间回退；
 - 实时和 buffered 音频共用可变长度 RTP 头解析，兼容 CSRC、扩展头和 padding；`0xD7` 仍是单向到达时间估算，不能替代完整双向 gPTP；
 - AirPlay 2 PTP 会话按公开接收端约定将 legacy `timingPort` 置零，并在 `timingPeerInfo` 返回接收端地址与时钟标识；双向 gPTP 主从同步、完整媒体时间重排和多房间同步仍未实现，`ClockPorts` 暂不返回。

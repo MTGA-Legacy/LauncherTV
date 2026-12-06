@@ -1577,7 +1577,8 @@ public final class AirPlayServer {
                 return;
             }
             try {
-                mediaDataControlReceiver = new MediaDataControlReceiver(secret, seed.longValue());
+                mediaDataControlReceiver = new MediaDataControlReceiver(secret, seed.longValue(),
+                        socket.getInetAddress());
                 mediaDataControlReceiver.start();
                 addMediaDataControlPort(replyStream);
             } catch (IOException error) {

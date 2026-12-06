@@ -7,6 +7,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.Charset;
@@ -24,6 +25,7 @@ final class MediaDataControlReceiver {
     private static final int MAXIMUM_MESSAGE = 1024 * 1024;
 
     private final ServerSocket server;
+    private final InetAddress expectedPeer;
     private final byte[] readKey;
     private final byte[] writeKey;
     private Thread acceptThread;
@@ -31,10 +33,11 @@ final class MediaDataControlReceiver {
     private volatile Socket socket;
     private volatile boolean running;
 
-    MediaDataControlReceiver(byte[] sharedSecret, long seed) throws IOException {
+    MediaDataControlReceiver(byte[] sharedSecret, long seed, InetAddress expectedPeer) throws IOException {
         if (sharedSecret == null) {
             throw new IllegalArgumentException("MediaDataControl requires an HAP shared secret");
         }
+        this.expectedPeer = expectedPeer;
         byte[][] keys = HapCrypto.mediaDataControlKeys(sharedSecret, seed);
         // The sender writes with DataStream-Output and reads DataStream-Input;
         // from the receiver's perspective these directions are reversed.
@@ -89,6 +92,16 @@ final class MediaDataControlReceiver {
                 accepted = server.accept();
                 accepted.setTcpNoDelay(true);
                 accepted.setKeepAlive(true);
+                if (expectedPeer != null && !expectedPeer.equals(accepted.getInetAddress())) {
+                    ReceiverLog.w(TAG, "Rejecting MediaDataControl connection from "
+                            + accepted.getInetAddress().getHostAddress());
+                    try {
+                        accepted.close();
+                    } catch (IOException ignored) {
+                    }
+                    accepted = null;
+                    continue;
+                }
                 Socket previous = socket;
                 socket = accepted;
                 if (previous != null) {
