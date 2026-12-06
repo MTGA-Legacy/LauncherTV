@@ -41,7 +41,7 @@ final class PtpTimingReceiver {
      * jumping at every millisecond tick of currentTimeMillis().
      */
     private static final long WALL_BASE_MONO_NANOS = System.nanoTime();
-    private static final long WALL_BASE_NANOS = System.currentTimeMillis() * NANOS_PER_SECOND;
+    private static final long WALL_BASE_NANOS = wallClockNanosFromMillis(System.currentTimeMillis());
 
     private static final class ClockSample {
         final long monoNanos;
@@ -306,6 +306,13 @@ final class PtpTimingReceiver {
 
     private static long wallClockNanosAt(long monoNanos) {
         return WALL_BASE_NANOS + (monoNanos - WALL_BASE_MONO_NANOS);
+    }
+
+    /** Converts Unix milliseconds without overflowing long before the nanosecond conversion. */
+    private static long wallClockNanosFromMillis(long millis) {
+        long seconds = millis / 1000L;
+        long remainderMillis = millis % 1000L;
+        return seconds * NANOS_PER_SECOND + remainderMillis * 1000000L;
     }
 
     private static void writeTimestamp(byte[] data, int offset, long nanos) {
