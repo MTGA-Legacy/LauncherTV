@@ -1602,9 +1602,22 @@ public final class AirPlayServer {
             try {
                 if (volume != null) {
                     float normalized = Math.max(0.0f, Math.min(1.0f, volume.floatValue()));
-                    audioVolumeDb = normalized <= 0.0001f
+                    float db = normalized <= 0.0001f
                             ? -144.0f : (float) (20.0 * Math.log10(normalized));
+                    boolean wasMuted;
+                    synchronized (this) {
+                        wasMuted = muted;
+                        unmutedVolumeDb = clampVolumeDb(db);
+                        muted = false;
+                        audioVolumeDb = effectiveVolumeDb();
+                    }
                     notifyVolumeChanged();
+                    if (wasMuted) {
+                        MediaRemoteDataStreamReceiver remote = mediaRemoteDataStreamReceiver;
+                        if (remote != null) {
+                            remote.notifyMuteChanged(false);
+                        }
+                    }
                     return;
                 }
                 boolean nativeAudio = hasNativeAudioStream();
