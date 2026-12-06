@@ -1273,7 +1273,7 @@ public final class AirPlayServer {
                 muted = false;
                 audioVolumeDb = effectiveVolumeDb();
             }
-            listener.onVolume(audioVolumeDb);
+            notifyVolumeChanged();
             ReceiverLog.i(TAG, "AirPlay " + command.get("type") + " volume=" + audioVolumeDb + " dB");
         }
 
@@ -1288,7 +1288,7 @@ public final class AirPlayServer {
                 unmutedVolumeDb = clampVolumeDb(unmutedVolumeDb + value.floatValue());
                 audioVolumeDb = effectiveVolumeDb();
             }
-            listener.onVolume(audioVolumeDb);
+            notifyVolumeChanged();
             ReceiverLog.i(TAG, "AirPlay relative volume=" + value + " -> " + audioVolumeDb + " dB");
         }
 
@@ -1297,7 +1297,7 @@ public final class AirPlayServer {
                 muted = true;
                 audioVolumeDb = -144.0f;
             }
-            listener.onVolume(audioVolumeDb);
+            notifyVolumeChanged();
             ReceiverLog.i(TAG, "AirPlay mute");
         }
 
@@ -1306,7 +1306,7 @@ public final class AirPlayServer {
                 muted = false;
                 audioVolumeDb = effectiveVolumeDb();
             }
-            listener.onVolume(audioVolumeDb);
+            notifyVolumeChanged();
             ReceiverLog.i(TAG, "AirPlay unmute volume=" + audioVolumeDb + " dB");
         }
 
@@ -1322,7 +1322,7 @@ public final class AirPlayServer {
                 }
                 audioVolumeDb = effectiveVolumeDb();
             }
-            listener.onVolume(audioVolumeDb);
+            notifyVolumeChanged();
             ReceiverLog.i(TAG, "AirPlay duck volume=" + audioVolumeDb + " dB durationMs="
                     + commandNumber(command, "durationMs"));
         }
@@ -1332,7 +1332,7 @@ public final class AirPlayServer {
                 ducked = false;
                 audioVolumeDb = effectiveVolumeDb();
             }
-            listener.onVolume(audioVolumeDb);
+            notifyVolumeChanged();
             ReceiverLog.i(TAG, "AirPlay unduck volume=" + audioVolumeDb + " dB durationMs="
                     + commandNumber(command, "durationMs"));
         }
@@ -1342,6 +1342,17 @@ public final class AirPlayServer {
                 return -144.0f;
             }
             return clampVolumeDb(ducked ? unmutedVolumeDb + duckVolumeDb : unmutedVolumeDb);
+        }
+
+        /** Updates the local audio path and the subscribed AirPlay 2 MRP client. */
+        private void notifyVolumeChanged() {
+            listener.onVolume(audioVolumeDb);
+            MediaRemoteDataStreamReceiver remote = mediaRemoteDataStreamReceiver;
+            if (remote != null) {
+                float normalized = audioVolumeDb <= -143.9f
+                        ? 0.0f : (float) Math.pow(10.0, audioVolumeDb / 20.0);
+                remote.notifyVolumeChanged(normalized);
+            }
         }
 
         private float clampVolumeDb(float value) {
@@ -1457,7 +1468,7 @@ public final class AirPlayServer {
                     float normalized = Math.max(0.0f, Math.min(1.0f, volume.floatValue()));
                     audioVolumeDb = normalized <= 0.0001f
                             ? -144.0f : (float) (20.0 * Math.log10(normalized));
-                    listener.onVolume(audioVolumeDb);
+                    notifyVolumeChanged();
                     return;
                 }
                 boolean nativeAudio = hasNativeAudioStream();
@@ -2357,7 +2368,7 @@ public final class AirPlayServer {
                         audioVolumeDb = Math.max(-144.0f, Math.min(0.0f, Float.parseFloat(value)));
                         unmutedVolumeDb = audioVolumeDb;
                         muted = audioVolumeDb <= -143.9f;
-                        listener.onVolume(audioVolumeDb);
+                        notifyVolumeChanged();
                     } catch (NumberFormatException error) {
                         ReceiverLog.w(TAG, "Bad volume parameter: " + text);
                     }

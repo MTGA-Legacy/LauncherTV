@@ -17,6 +17,7 @@ import java.nio.charset.Charset;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * AirPlay 2 type 130 MediaRemote data channel.
@@ -55,8 +56,14 @@ final class MediaRemoteDataStreamReceiver {
     private Thread acceptThread;
     private volatile Thread readerThread;
     private volatile Socket socket;
+    private volatile HapFrameOutputStream outputStream;
     private volatile boolean running;
+    private final Object outputLock = new Object();
+    private final AtomicLong outboundSequence = new AtomicLong(1L);
     private NowPlayingInfo nowPlayingInfo;
+    /** MRP clients opt into these notifications with CLIENT_UPDATES_CONFIG. */
+    private volatile boolean volumeUpdatesEnabled = true;
+    private volatile boolean outputDeviceUpdatesEnabled = true;
     /** Last connection state reported by the sender (MRP Playing/Paused/Stopped). */
     private int playbackState = 2;
 
@@ -164,11 +171,13 @@ final class MediaRemoteDataStreamReceiver {
     }
 
     private void serve(Socket current) {
+        HapFrameOutputStream output = null;
         try {
             InputStream rawIn = new BufferedInputStream(current.getInputStream());
             OutputStream rawOut = new BufferedOutputStream(current.getOutputStream());
             DataInputStream input = new DataInputStream(new HapFrameInputStream(rawIn, readKey));
-            HapFrameOutputStream output = new HapFrameOutputStream(rawOut, writeKey);
+            output = new HapFrameOutputStream(rawOut, writeKey);
+            outputStream = output;
             while (running && socket == current) {
                 byte[] header = readFully(input, HEADER_LENGTH);
                 if (header == null) {
@@ -194,6 +203,9 @@ final class MediaRemoteDataStreamReceiver {
                 ReceiverLog.i(TAG, "MediaRemote connection ended: " + error);
             }
         } finally {
+            if (outputStream == output) {
+                outputStream = null;
+            }
             if (socket == current) {
                 socket = null;
             }
@@ -240,9 +252,15 @@ final class MediaRemoteDataStreamReceiver {
                 // Advertise the receiver's volume capabilities immediately so
                 // Remote clients can enable their volume slider without waiting
                 // for a later unsolicited update.
-                appendMessage(replies, volumeAvailabilityMessage());
-                appendMessage(replies, volumeCapabilitiesDidChangeMessage());
-                appendMessage(replies, volumeDidChangeNotification(listener.currentVolume()));
+                if (volumeUpdatesEnabled) {
+                    appendMessage(replies, volumeAvailabilityMessage());
+                    appendMessage(replies, volumeCapabilitiesDidChangeMessage());
+                    appendMessage(replies, volumeDidChangeNotification(listener.currentVolume()));
+                }
+                if (outputDeviceUpdatesEnabled) {
+                    appendMessage(replies, outputDeviceUpdateMessage(listener.currentVolume()));
+                }
+                appendMessage(replies, deviceInfoUpdateMessage());
             }
             offset = length.nextOffset + message.length;
         }
@@ -271,6 +289,7 @@ final class MediaRemoteDataStreamReceiver {
         byte[] setVolume = null;
         byte[] setState = null;
         byte[] setArtwork = null;
+        byte[] clientUpdatesConfig = null;
         boolean playbackQueueRequest = false;
         while (reader.hasNext()) {
             Field field = reader.next();
@@ -293,6 +312,8 @@ final class MediaRemoteDataStreamReceiver {
                 setArtwork = field.bytes;
             } else if (field.number == 37 && field.wireType == 2) {
                 playbackQueueRequest = true;
+            } else if (field.number == 21 && field.wireType == 2) {
+                clientUpdatesConfig = field.bytes;
             }
         }
         if (type == 1 && sendCommand != null) {
@@ -324,6 +345,7 @@ final class MediaRemoteDataStreamReceiver {
             // CLIENT_UPDATES_CONFIG is a request/response message.  We do not
             // need to subscribe to remote-player updates, but must acknowledge
             // the identifier when the sender supplies one.
+            parseClientUpdatesConfig(clientUpdatesConfig);
             return emptyResult(identifier);
         } else if (type == 24) {
             // Remote clients request a keyboard session during normal MRP
@@ -342,6 +364,25 @@ final class MediaRemoteDataStreamReceiver {
             return emptyResult(identifier);
         }
         return null;
+    }
+
+    private void parseClientUpdatesConfig(byte[] data) {
+        if (data == null) {
+            return;
+        }
+        ProtoReader reader = new ProtoReader(data);
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null || field.wireType != 0) {
+                continue;
+            }
+            boolean enabled = field.varint != 0;
+            if (field.number == 3) {
+                volumeUpdatesEnabled = enabled;
+            } else if (field.number == 5) {
+                outputDeviceUpdatesEnabled = enabled;
+            }
+        }
     }
 
     private void parseSendCommand(byte[] data) {
@@ -595,6 +636,35 @@ final class MediaRemoteDataStreamReceiver {
         return result.toByteArray();
     }
 
+    /** Sends the same descriptor as DEVICE_INFO_UPDATE_MESSAGE after bootstrap. */
+    private byte[] deviceInfoUpdateMessage() {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 37); // DEVICE_INFO_UPDATE_MESSAGE
+        writeStringField(result, 85, receiverIdentifier);
+        ByteArrayOutputStream info = new ByteArrayOutputStream();
+        writeStringField(info, 1, receiverIdentifier);
+        writeStringField(info, 2, receiverName);
+        writeStringField(info, 3, "Apple TV");
+        writeStringField(info, 4, "Android TV API 19");
+        writeStringField(info, 5, "com.apple.mediaremoted");
+        writeStringField(info, 6, ReceiverConfiguration.SOURCE_VERSION);
+        writeVarintField(info, 7, 1);
+        writeVarintField(info, 8, 108);
+        writeVarintField(info, 9, 1);
+        writeVarintField(info, 10, 1);
+        writeVarintField(info, 11, 1);
+        writeStringField(info, 12, "com.apple.TVMusic");
+        writeVarintField(info, 13, 1);
+        writeVarintField(info, 14, 1);
+        writeVarintField(info, 15, 1);
+        writeVarintField(info, 17, 2);
+        writeStringField(info, 19, receiverIdentifier);
+        writeVarintField(info, 21, 4);
+        writeVarintField(info, 22, 1);
+        writeBytesField(result, 20, info.toByteArray());
+        return result.toByteArray();
+    }
+
     /** Encodes the current state as a MRP SET_STATE_MESSAGE response. */
     private byte[] stateResult(String identifier) {
         ByteArrayOutputStream result = new ByteArrayOutputStream();
@@ -721,6 +791,68 @@ final class MediaRemoteDataStreamReceiver {
         return result.toByteArray();
     }
 
+    /** MRP output device descriptor used by Remote's route and volume UI. */
+    private byte[] outputDeviceUpdateMessage(float currentVolume) {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 65); // UPDATE_OUTPUT_DEVICE_MESSAGE
+        ByteArrayOutputStream descriptor = new ByteArrayOutputStream();
+        writeStringField(descriptor, 1, receiverName);
+        writeStringField(descriptor, 2, receiverIdentifier);
+        writeStringField(descriptor, 4, "MTGA-Legacy");
+        writeVarintField(descriptor, 7, 1); // isRemoteControllable
+        writeVarintField(descriptor, 9, 0); // isGroupable
+        writeVarintField(descriptor, 10, 1); // DeviceType.AirPlay
+        writeVarintField(descriptor, 11, 11); // DeviceSubType.TV
+        writeVarintField(descriptor, 14, 0); // isLocalDevice
+        writeVarintField(descriptor, 15, 1); // supportsExternalScreen
+        writeFixed32Field(descriptor, 24, Float.floatToIntBits(
+                Math.max(0.0f, Math.min(1.0f, currentVolume))));
+        writeVarintField(descriptor, 25, 1); // isVolumeControlAvailable
+        writeVarintField(descriptor, 29, 1); // supportsBufferedAirPlay
+        writeVarintField(descriptor, 33, 1); // isAirPlayReceiverSessionActive
+        writeVarintField(descriptor, 37, 3); // volumeCapabilities.Both
+        writeVarintField(descriptor, 39, 1); // supportsHAP
+        writeVarintField(descriptor, 59, 1); // isClusterLeader
+        writeBytesField(result, 69, descriptor.toByteArray());
+        writeStringField(result, 85, receiverIdentifier);
+        return result.toByteArray();
+    }
+
+    /** Sends a runtime MRP volume update on the encrypted DataStream channel. */
+    void notifyVolumeChanged(float currentVolume) {
+        if (volumeUpdatesEnabled) {
+            sendUnsolicited(volumeDidChangeNotification(currentVolume));
+        }
+        if (outputDeviceUpdatesEnabled) {
+            sendUnsolicited(outputDeviceUpdateMessage(currentVolume));
+        }
+    }
+
+    /** Sends an MRP notification using the same sync/comm frame as pyatv. */
+    private void sendUnsolicited(byte[] message) {
+        HapFrameOutputStream output = outputStream;
+        if (!running || output == null || message == null) {
+            return;
+        }
+        ByteArrayOutputStream payload = new ByteArrayOutputStream();
+        appendMessage(payload, message);
+        byte[] framePayload = wrapMessages(payload.toByteArray());
+        byte[] header = new byte[HEADER_LENGTH];
+        writeInt(header, 0, HEADER_LENGTH + framePayload.length);
+        System.arraycopy("sync".getBytes(ASCII), 0, header, 4, 4);
+        System.arraycopy("comm".getBytes(ASCII), 0, header, 16, 4);
+        writeLong(header, 20, outboundSequence.getAndIncrement());
+        synchronized (outputLock) {
+            try {
+                output.write(header);
+                output.write(framePayload);
+                output.flush();
+            } catch (IOException error) {
+                ReceiverLog.d(TAG, "MediaRemote notification failed", error);
+            }
+        }
+    }
+
     private static void appendMessage(ByteArrayOutputStream out, byte[] message) {
         writeVarint(out, message.length);
         out.write(message, 0, message.length);
@@ -747,11 +879,13 @@ final class MediaRemoteDataStreamReceiver {
         writeInt(reply, 0, size);
         System.arraycopy("rply".getBytes(ASCII), 0, reply, 4, 4);
         System.arraycopy(request, 20, reply, 20, 8);
-        output.write(reply);
-        if (payload != null) {
-            output.write(payload);
+        synchronized (outputLock) {
+            output.write(reply);
+            if (payload != null) {
+                output.write(payload);
+            }
+            output.flush();
         }
-        output.flush();
     }
 
     private static void writeVarintField(ByteArrayOutputStream out, int field, long value) {
@@ -824,6 +958,13 @@ final class MediaRemoteDataStreamReceiver {
         data[offset + 1] = (byte) (value >>> 16);
         data[offset + 2] = (byte) (value >>> 8);
         data[offset + 3] = (byte) value;
+    }
+
+    private static void writeLong(byte[] data, int offset, long value) {
+        for (int index = 7; index >= 0; index--) {
+            data[offset + index] = (byte) value;
+            value >>>= 8;
+        }
     }
 
     private static Varint readVarint(byte[] data, int offset) {
