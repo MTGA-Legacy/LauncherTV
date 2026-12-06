@@ -18,7 +18,7 @@ Android API 19 可用的 Java `Service`、`ServerSocket` 和 `MediaPlayer` 实�
 
 ## 支持的控制
 
-当前实现覆盖 `SetAVTransportURI`、`SetNextAVTransportURI`、`Play`、`Pause`、`Stop`、`Seek`、传输状态、播放位置和基础音量命令。设置下一 URI 后，当前媒体自然播放结束会自动切换到下一条，并沿用下一条媒体的请求头；手动 Stop 不会触发队列切换。DLNA 的 DIDL-Lite `CurrentURIMetaData`/`NextURIMetaData` 会解析 `<res>` 地址，以及 `protocolInfo` 和常见的 `User-Agent`、`Referer`、`Cookie`、`Authorization`、`Accept`、`Range` 等请求头，传给电视系统 `MediaPlayer`。播放地址交给电视系统 `MediaPlayer`，因此实际支持的协议、HLS 编码和 DRM 能力仍取决于电视固件；这些边界需要通过 GitHub Actions 生成 APK 后在目标电视上验证。
+当前实现覆盖 `SetAVTransportURI`、`SetNextAVTransportURI`、`Play`、`Pause`、`Stop`、`Seek`、传输状态、播放位置和基础音量命令。`Seek` 接受常见的 `REL_TIME` 和 `ABS_TIME`，支持 `HH:MM:SS` 以及带小数秒的时间值，并在已知时长时限制到媒体范围内。设置下一 URI 后，当前媒体自然播放结束会自动切换到下一条，并沿用下一条媒体的请求头；手动 Stop 不会触发队列切换。DLNA 的 DIDL-Lite `CurrentURIMetaData`/`NextURIMetaData` 会解析 `<res>` 地址，以及 `protocolInfo` 和常见的 `User-Agent`、`Referer`、`Cookie`、`Authorization`、`Accept`、`Range` 等请求头，传给电视系统 `MediaPlayer`。播放地址交给电视系统 `MediaPlayer`，因此实际支持的协议、HLS 编码和 DRM 能力仍取决于电视固件；这些边界需要通过 GitHub Actions 生成 APK 后在目标电视上验证。
 
 SSDP 会响应 `ssdp:all`、`upnp:rootdevice`、`MediaRenderer:1`，以及常见客户端直接搜索的 `AVTransport:1`、`RenderingControl:1` 和 `ConnectionManager:1`。设备描述、SCPD 和控制 URL 允许带查询参数，兼容部分手机投屏 SDK 的请求格式。
 服务启动后会广播 `ssdp:alive`，每 15 分钟刷新一次，停止时发送 `ssdp:byebye`，减少只监听 SSDP 通告的投屏客户端漏发现设备的情况。
@@ -32,7 +32,7 @@ SSDP 会响应 `ssdp:all`、`upnp:rootdevice`、`MediaRenderer:1`，以及常见
 `/AVTransport/events`、`/RenderingControl/events` 支持 `SUBSCRIBE`、续订和 `UNSUBSCRIBE`，
 旧的 `/events` 路径仍兼容为 AVTransport 事件。订阅成功后会向控制端的 `CALLBACK` 地址发送
 `NOTIFY`，同步 `TransportState`、当前 URI、播放位置、时长和音量；播放期间每 5 秒同步一次位置，
-订阅超时会自动清理。
+订阅超时会自动清理，回调连接失败也会立即移除失效订阅。
 
 ### DIAL 应用发现
 

@@ -719,12 +719,21 @@ public class CastReceiverService extends Service {
 			return;
 		}
 		if ("Seek".equals(action)) {
-			long target = parseTime(unescape(xmlTag(body, "Target")));
+			String unit = unescape(xmlTag(body, "Unit")).trim();
+			String targetText = unescape(xmlTag(body, "Target"));
+			if (unit.length() == 0) {
+				unit = "REL_TIME";
+			}
+			if (!("REL_TIME".equalsIgnoreCase(unit) || "ABS_TIME".equalsIgnoreCase(unit))) {
+				android.util.Log.w("MTGA-Cast", "Unsupported DLNA Seek unit: " + unit);
+				return;
+			}
+			long target = parseTime(targetText);
 			synchronized (stateLock) {
-				positionMs = target;
+				positionMs = Math.max(0L, durationMs > 0L ? Math.min(durationMs, target) : target);
 				positionAnchorMs = System.currentTimeMillis();
 			}
-			broadcastCommand(COMMAND_SEEK, target / 1000);
+			broadcastCommand(COMMAND_SEEK, Math.max(0L, target / 1000));
 			notifyEventChange("AVTransport");
 		}
 	}
@@ -1036,12 +1045,22 @@ public class CastReceiverService extends Service {
 			output.flush();
 		} catch (IOException exception) {
 			android.util.Log.w("MTGA-Cast", "GENA callback failed: " + subscription.host, exception);
+			removeEventSubscription(subscription);
 		} finally {
 			try {
 				socket.close();
 			} catch (IOException ignored) {
 				// Callback socket is already closed.
 			}
+		}
+	}
+
+	private void removeEventSubscription(EventSubscription subscription) {
+		if (subscription == null) {
+			return;
+		}
+		synchronized (stateLock) {
+			eventSubscriptions.remove(subscription);
 		}
 	}
 
@@ -1458,16 +1477,26 @@ public class CastReceiverService extends Service {
 	}
 
 	private static long parseTime(String value) {
+		if (value == null) {
+			return 0L;
+		}
 		try {
-			String[] parts = value.split(":");
+			String[] parts = value.trim().split(":");
 			if (parts.length == 3) {
-				return (Long.parseLong(parts[0]) * 3600 + Long.parseLong(parts[1]) * 60
-						+ Long.parseLong(parts[2])) * 1000;
+				double hours = Double.parseDouble(parts[0]);
+				double minutes = Double.parseDouble(parts[1]);
+				double seconds = Double.parseDouble(parts[2]);
+				if (hours < 0.0 || minutes < 0.0 || seconds < 0.0
+						|| minutes >= 60.0 || seconds >= 60.0) {
+					return 0L;
+				}
+				double milliseconds = (hours * 3600.0 + minutes * 60.0 + seconds) * 1000.0;
+				return milliseconds >= Long.MAX_VALUE ? Long.MAX_VALUE : Math.max(0L, (long) milliseconds);
 			}
 		} catch (NumberFormatException ignored) {
 			// Fall through to the zero position.
 		}
-		return 0;
+		return 0L;
 	}
 
 	private static String formatTime(long milliseconds) {
