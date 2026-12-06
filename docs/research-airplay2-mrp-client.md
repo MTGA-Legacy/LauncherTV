@@ -1,0 +1,37 @@
+# AirPlay 2 MediaRemote 客户端标识调研
+
+本轮只移植协议行为，不直接复制其他仓库的代码。
+
+## 结论
+
+- 原生 AirPlay 2 发送端会在加密控制连接的 `POST /command` 中发送
+  `updateMRNowPlayingClient`。
+- `params.mrNowPlayingClient` 是一个序列化的 protobuf，字段与 `NowPlayingClient`
+  对应：进程标识、应用包名、父应用包名、用户标识、可见性、显示名称和包名层级。
+- 接收端需要接受未知 protobuf 字段，不能因为发送端增加字段而断开控制连接。
+- `senderSupportsRelay` 与 `isMultiSelectAirPlay` 出现在原生会话 `SETUP`，会影响
+  Apple 设备的远程控制发现；本项目记录这两个标志，但不改变现有媒体链路。
+
+## 本项目实现
+
+`MediaRemoteClient` 使用 API 19 可用的 Java 输入流逐字段读取 protobuf：
+
+```text
+wire 0: 读取 varint（字段 1、4、5）
+wire 2: 读取 UTF-8 字符串（字段 2、3、7、8）
+wire 1/5: 跳过固定宽度未知字段
+```
+
+解析失败只记录日志并忽略本条消息，保持 AirPlay 音视频和事件通道继续工作。
+
+## 参考
+
+- [cidermill-airplay MediaRemote command schema](https://docs.rs/cidermill-airplay/latest/src/cidermill_airplay/command.rs.html)
+- [Music Assistant airplay-cli MediaRemote sequence](https://github.com/music-assistant/airplay-cli/blob/main/DESIGN.md)
+- [Shairport Sync AirPlay 2 reverse command discussion](https://github.com/mikebrady/shairport-sync/discussions/2262)
+- [OwnTone MediaRemote interoperability notes](https://github.com/owntone/owntone-server/issues/1348)
+
+## 验证边界
+
+静态代码审计和 GitHub Actions 构建只能证明解析器可编译、API 19 包可产出；
+真实 iPhone/iPad 控制中心是否展示完整应用信息，仍需实机端到端联调。

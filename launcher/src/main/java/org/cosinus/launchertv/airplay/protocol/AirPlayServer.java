@@ -370,6 +370,11 @@ public final class AirPlayServer {
         NowPlayingInfo nowPlayingInfo;
         /** Sender-declared MediaRemote command numbers; null means not advertised yet. */
         Set<Integer> senderSupportedMediaRemoteCommands;
+        /** Sender application identity from updateMRNowPlayingClient. */
+        MediaRemoteClient nowPlayingClient;
+        /** Native HomePod/iOS control discovery flags from session SETUP. */
+        boolean senderSupportsRelay;
+        boolean multiSelectAirPlay;
         boolean announcedClient;
         volatile boolean recorded;
         boolean ptpSession;
@@ -1124,6 +1129,10 @@ public final class AirPlayServer {
                     updateSupportedMediaRemoteCommands(command);
                     return;
                 }
+                if ("updateMRNowPlayingClient".equals(type)) {
+                    updateMediaRemoteClient(command);
+                    return;
+                }
                 if ("updateMRPlaybackState".equals(type)) {
                     nowPlayingInfo = AirPlayMetadata.parseMediaRemote(command, nowPlayingInfo);
                     listener.onNowPlaying(nowPlayingInfo);
@@ -1249,6 +1258,24 @@ public final class AirPlayServer {
             }
             senderSupportedMediaRemoteCommands = supported;
             ReceiverLog.i(TAG, "AirPlay sender MediaRemote commands=" + supported);
+        }
+
+        /** Decodes and retains the sender's MediaRemote application identity. */
+        private void updateMediaRemoteClient(Map<String, Object> command) {
+            Object params = command.get("params");
+            if (!(params instanceof Map)) {
+                return;
+            }
+            Object serialized = ((Map<?, ?>) params).get("mrNowPlayingClient");
+            if (!(serialized instanceof byte[])) {
+                return;
+            }
+            try {
+                nowPlayingClient = MediaRemoteClient.parse((byte[]) serialized);
+                ReceiverLog.i(TAG, "AirPlay MediaRemote client=" + nowPlayingClient.summary());
+            } catch (IllegalArgumentException error) {
+                ReceiverLog.w(TAG, "Ignoring malformed updateMRNowPlayingClient", error);
+            }
         }
 
         /** Applies commands received over the AirPlay 2 type 130 MRP channel. */
@@ -1545,6 +1572,16 @@ public final class AirPlayServer {
         private void setup(ControlMessage request, ControlMessage.Response response) throws Exception {
             Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
             Map<String, Object> reply = new LinkedHashMap<>();
+            if (body.get("senderSupportsRelay") instanceof Boolean) {
+                senderSupportsRelay = ((Boolean) body.get("senderSupportsRelay")).booleanValue();
+            }
+            if (body.get("isMultiSelectAirPlay") instanceof Boolean) {
+                multiSelectAirPlay = ((Boolean) body.get("isMultiSelectAirPlay")).booleanValue();
+            }
+            if (body.containsKey("senderSupportsRelay") || body.containsKey("isMultiSelectAirPlay")) {
+                ReceiverLog.i(TAG, "AirPlay relay=" + senderSupportsRelay
+                        + " multiSelect=" + multiSelectAirPlay);
+            }
             String timingProtocol = stringValue(body.get("timingProtocol"), "");
             ptpSession = "PTP".equalsIgnoreCase(timingProtocol);
             if (ptpSession && ptpTimingReceiver == null) {
