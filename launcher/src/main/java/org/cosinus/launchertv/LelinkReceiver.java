@@ -333,11 +333,29 @@ public final class LelinkReceiver {
 			} else if ("/lelink-mirror-status".equals(path)) {
 				writeResponse(socket, 200, "application/json", "{\"state\":\"ready\"}".getBytes(UTF8));
 			} else if ("/play".equals(path)) {
+				String bodyText = new String(request.body, UTF8).trim();
+				if (bodyText.startsWith("{") && bodyText.endsWith("}")) {
+					handleVideoInfo(request.body);
+					writeResponse(socket, 200, "text/parameters", new byte[0]);
+					return;
+				}
 				Map<String, String> values = textParameters(request.body);
 				String url = value(values, "content-location");
+				if (url == null || url.length() == 0) {
+					url = request.headers.get("content-location");
+				}
 				String urlId = value(values, "content-urlid");
 				if (urlId == null) urlId = value(values, "urlid");
-				callback.onPlay(url, urlId, parseSeconds(value(values, "start-position")), parameterHeaders(values));
+				if (urlId == null) urlId = request.headers.get("content-urlid");
+				String startPosition = value(values, "start-position");
+				if (startPosition == null) startPosition = request.headers.get("start-position");
+				for (String name : new String[]{"user-agent", "referer", "cookie", "origin",
+						"authorization", "accept", "accept-language", "header", "headers"}) {
+					if (value(values, name) == null && request.headers.get(name) != null) {
+						values.put(name, request.headers.get(name));
+					}
+				}
+				callback.onPlay(url, urlId, parseSeconds(startPosition), parameterHeaders(values));
 				writeResponse(socket, 200, "text/parameters", new byte[0]);
 			} else if ("/send_videoInfo".equalsIgnoreCase(path)) {
 				handleVideoInfo(request.body);
