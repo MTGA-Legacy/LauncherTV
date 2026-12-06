@@ -4,11 +4,13 @@ import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.math.BigInteger;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -22,10 +24,12 @@ final class BufferedAudioStreamReceiver {
     private final MediaKeys.AudioDecryptor decryptor;
     private final ReceiverListener listener;
     private final InetAddress expectedPeer;
+    private final PtpClockMapper ptpClockMapper;
     private final ServerSocket dataServer;
     private final DatagramSocket controlSocket;
     private Thread thread;
     private Thread dataReaderThread;
+    private Thread controlThread;
     private volatile boolean running;
     private volatile Socket dataSocket;
     private volatile int discardThroughSequence = -1;
@@ -40,10 +44,11 @@ final class BufferedAudioStreamReceiver {
     private long packetsReceived;
 
     BufferedAudioStreamReceiver(MediaKeys.AudioDecryptor decryptor, ReceiverListener listener,
-            InetAddress expectedPeer) throws IOException {
+            InetAddress expectedPeer, PtpClockMapper ptpClockMapper) throws IOException {
         this.decryptor = decryptor;
         this.listener = listener;
         this.expectedPeer = expectedPeer;
+        this.ptpClockMapper = ptpClockMapper;
         dataServer = new ServerSocket();
         dataServer.setReuseAddress(true);
         dataServer.bind(new InetSocketAddress(0));
@@ -72,6 +77,13 @@ final class BufferedAudioStreamReceiver {
             }
         }, "AirPlayBufferedAudio");
         thread.start();
+        controlThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                receiveControl();
+            }
+        }, "AirPlayBufferedAudioControl");
+        controlThread.start();
     }
 
     void stop() {
@@ -96,6 +108,10 @@ final class BufferedAudioStreamReceiver {
             dataReaderThread.interrupt();
             dataReaderThread = null;
         }
+        if (controlThread != null) {
+            controlThread.interrupt();
+            controlThread = null;
+        }
     }
 
     /** Discards buffered RTP frames through the sequence requested by FLUSHBUFFERED. */
@@ -107,7 +123,7 @@ final class BufferedAudioStreamReceiver {
     }
 
     void flush(int sequence) {
-        discardThroughSequence = sequence & 0x7FFFFF;
+        discardThroughSequence = sequence & 0xFFFFFF;
         discardThroughTimestamp = -1;
         clearAnchor();
         ReceiverLog.d(TAG, "Buffered audio flush through sequence " + sequence);
@@ -253,15 +269,49 @@ final class BufferedAudioStreamReceiver {
         }
     }
 
+    /** Receives the RTCP timing channel shared by realtime and buffered audio. */
+    private void receiveControl() {
+        byte[] buffer = new byte[256];
+        while (running) {
+            DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+            try {
+                controlSocket.receive(packet);
+            } catch (SocketTimeoutException timeout) {
+                continue;
+            } catch (IOException error) {
+                if (running) {
+                    ReceiverLog.w(TAG, "Buffered audio control receive failed", error);
+                }
+                continue;
+            }
+            if (expectedPeer != null && !expectedPeer.equals(packet.getAddress())) {
+                continue;
+            }
+            int length = packet.getLength();
+            if (length < 28 || (buffer[0] & 0xC0) != 0x80 || (buffer[1] & 0xFF) != 0xD7) {
+                continue;
+            }
+            long senderRtpTimestamp = readUnsignedInt(buffer, 4);
+            long senderPtpNanos = readLong(buffer, 8);
+            long clockIdentity = readLong(buffer, 20);
+            long localReceiveNanos = System.nanoTime();
+            ptpClockMapper.observe(clockIdentity, senderPtpNanos, localReceiveNanos);
+            Long localSyncTime = ptpClockMapper.toLocalMonotonicNanos(clockIdentity,
+                    senderPtpNanos / 1000000000L,
+                    ((senderPtpNanos % 1000000000L) << 32) / 1000000000L);
+            if (localSyncTime != null) {
+                listener.onAudioSyncAnchor(senderRtpTimestamp, localSyncTime);
+            }
+        }
+    }
+
     private void deliver(byte[] packet) {
         if (discardThroughSequence >= 0 && packet.length >= 4) {
-            // Type 103 uses a 24-bit wire sequence: the payload type occupies
-            // the high 7 bits of the RTP second byte and the marker bit is not
-            // part of the sequence number.
-            int sequence = ((packet[1] & 0x7f) << 16) | ((packet[2] & 0xff) << 8)
+            // Type 103 uses the complete 24-bit wire sequence in bytes 1..3.
+            int sequence = ((packet[1] & 0xff) << 16) | ((packet[2] & 0xff) << 8)
                     | (packet[3] & 0xff);
-            int distance = (sequence - discardThroughSequence) & 0x7FFFFF;
-            if (distance == 0 || distance > 0x400000) {
+            int distance = (sequence - discardThroughSequence) & 0xFFFFFF;
+            if (distance == 0 || distance > 0x800000) {
                 return;
             }
             discardThroughSequence = -1;
@@ -309,5 +359,18 @@ final class BufferedAudioStreamReceiver {
                 ReceiverLog.w(TAG, "Buffered audio decryption failed", error);
             }
         }
+    }
+
+    private static long readUnsignedInt(byte[] data, int offset) {
+        return ((data[offset] & 0xffL) << 24) | ((data[offset + 1] & 0xffL) << 16)
+                | ((data[offset + 2] & 0xffL) << 8) | (data[offset + 3] & 0xffL);
+    }
+
+    private static long readLong(byte[] data, int offset) {
+        long value = 0;
+        for (int i = 0; i < 8; i++) {
+            value = (value << 8) | (data[offset + i] & 0xffL);
+        }
+        return value;
     }
 }

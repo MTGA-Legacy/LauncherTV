@@ -30,7 +30,7 @@ final class PtpClockMapper {
 
     /** One-way receive timing is approximate; callers must verify the matching clock identity. */
     synchronized void observe(long identity, long senderPtpNanos, long localReceiveNanos) {
-        if (senderPtpNanos < 0) {
+        if (identity == 0 || senderPtpNanos < 0) {
             return;
         }
         long sampleOffset = localReceiveNanos - senderPtpNanos;

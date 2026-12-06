@@ -342,6 +342,7 @@ public final class AirPlayServer {
         long mirrorStreamId;
         long audioStreamId;
         long audioBufferSize;
+        long audioFormat;
         /** True when the sender selected the modern streamConnections audio layout. */
         boolean audioUsesStreamConnections;
         float audioVolumeDb;
@@ -538,6 +539,7 @@ public final class AirPlayServer {
                 audioUsesStreamConnections = false;
                 audioStreamId = 0;
                 audioBufferSize = 0;
+                audioFormat = 0;
             }
             if (timingClient != null) {
                 timingClient.stop();
@@ -736,7 +738,16 @@ public final class AirPlayServer {
                 String text = new String(request.body, ASCII);
                 url = parameterValue(text, "Content-Location");
                 if (url == null) {
+                    // Safari and several third-party senders use the HLS
+                    // spelling in their text/parameters body rather than the
+                    // binary plist form.
+                    url = parameterValue(text, "HLS-Content-Location");
+                }
+                if (url == null) {
                     url = request.header("content-location");
+                }
+                if (url == null) {
+                    url = request.header("hls-content-location");
                 }
                 String position = parameterValue(text, "Start-Position");
                 if (position == null) {
@@ -753,6 +764,10 @@ public final class AirPlayServer {
             addAirPlayHeader(mediaHeaders, "Referer", request.header("referer"));
             addAirPlayHeader(mediaHeaders, "Cookie", request.header("cookie"));
             addAirPlayHeader(mediaHeaders, "Authorization", request.header("authorization"));
+            addAirPlayHeader(mediaHeaders, "Accept", request.header("accept"));
+            addAirPlayHeader(mediaHeaders, "Accept-Language", request.header("accept-language"));
+            addAirPlayHeader(mediaHeaders, "Origin", request.header("origin"));
+            addAirPlayHeader(mediaHeaders, "Range", request.header("range"));
             if (url != null && url.length() > 0) {
                 listener.onVideoUrl(url, Math.max(0.0, startPosition), relativePosition, mediaHeaders);
             } else {
@@ -1317,6 +1332,7 @@ public final class AirPlayServer {
                         Long mediaDataControlSeed = mediaDataControlSeed(stream);
                         audioStreamId = streamId(stream.get("streamID"));
                         audioBufferSize = longValue(stream.get("audioBufferSize"));
+                        audioFormat = longValue(stream.get("audioFormat"));
                         ReceiverLog.i(TAG, "Audio stream ct=" + compressionType + " spf=" + samplesPerFrame
                                 + " sr=" + sampleRate
                                 + " audioFormat=0x" + Long.toHexString(longValue(stream.get("audioFormat")))
@@ -1349,7 +1365,7 @@ public final class AirPlayServer {
                             stopMediaDataControl();
                             if (type == 103) {
                                 bufferedAudioReceiver = new BufferedAudioStreamReceiver(decryptor, listener,
-                                        socket.getInetAddress());
+                                        socket.getInetAddress(), ptpClockMapper);
                                 bufferedAudioReceiver.start();
                                 replyStream.put("dataPort", (long) bufferedAudioReceiver.dataPort());
                                 replyStream.put("controlPort", (long) bufferedAudioReceiver.controlPort());
@@ -1400,6 +1416,10 @@ public final class AirPlayServer {
                     stream.put("type", 110L);
                     stream.put("streamID", mirrorStreamId);
                     stream.put("dataPort", (long) mirrorReceiver.localPort());
+                    // Modern AirPlay 2 senders read the nested connection map
+                    // after a feedback/reconnect exchange.  Mirror data is a
+                    // single TCP stream, so only the RTP connection is present.
+                    addRtpStreamConnection(stream, mirrorReceiver.localPort());
                     streams.add(stream);
                 }
                 if (audioReceiver != null) {
@@ -1412,6 +1432,7 @@ public final class AirPlayServer {
                         addStreamConnections(stream, audioReceiver.dataPort(), audioReceiver.controlPort());
                         addMediaDataControlPort(stream);
                     }
+                    stream.put("audioFormat", audioFormat);
                     stream.put("audioBufferSize", audioBufferSize);
                     streams.add(stream);
                 }
@@ -1426,6 +1447,8 @@ public final class AirPlayServer {
                                 bufferedAudioReceiver.controlPort());
                         addMediaDataControlPort(stream);
                     }
+                    stream.put("audioFormat", audioFormat);
+                    stream.put("arrivalToRenderLatencyMs", 27L);
                     stream.put("audioBufferSize", audioBufferSize);
                     streams.add(stream);
                 }
@@ -1565,7 +1588,7 @@ public final class AirPlayServer {
                     Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
                     Object value = body.get("flushUntilSeq");
                     if (value instanceof Number) {
-                        return ((Number) value).intValue() & 0x7FFFFF;
+                        return ((Number) value).intValue() & 0xFFFFFF;
                     }
                 } catch (RuntimeException error) {
                     ReceiverLog.d(TAG, "Ignoring malformed FLUSHBUFFERED body");
@@ -1573,19 +1596,9 @@ public final class AirPlayServer {
             }
             String rtpInfo = request.header("rtp-info");
             if (rtpInfo != null) {
-                String marker = rtpInfo.indexOf("seq=") >= 0 ? "seq=" : "rtptime=";
-                int start = rtpInfo.indexOf(marker);
-                if (start >= 0) {
-                    start += marker.length();
-                    int end = start;
-                    while (end < rtpInfo.length() && Character.isDigit(rtpInfo.charAt(end))) {
-                        end++;
-                    }
-                    try {
-                        return Integer.parseInt(rtpInfo.substring(start, end)) & 0x7FFFFF;
-                    } catch (NumberFormatException ignored) {
-                        // Fall through to an unbounded flush.
-                    }
+                long value = rtpInfoField(rtpInfo, "seq");
+                if (value >= 0) {
+                    return (int) value & 0xFFFFFF;
                 }
             }
             return -1;
@@ -1601,6 +1614,28 @@ public final class AirPlayServer {
                     }
                 } catch (RuntimeException error) {
                     ReceiverLog.d(TAG, "Ignoring malformed buffered flush timestamp");
+                }
+            }
+            String rtpInfo = request.header("rtp-info");
+            if (rtpInfo != null) {
+                long value = rtpInfoField(rtpInfo, "rtptime");
+                if (value >= 0) {
+                    return value & 0xFFFFFFFFL;
+                }
+            }
+            return -1;
+        }
+
+        private long rtpInfoField(String text, String name) {
+            for (String field : text.split("[;,]")) {
+                int equals = field.indexOf('=');
+                if (equals <= 0 || !name.equalsIgnoreCase(field.substring(0, equals).trim())) {
+                    continue;
+                }
+                try {
+                    return Long.parseLong(field.substring(equals + 1).trim());
+                } catch (NumberFormatException error) {
+                    return -1;
                 }
             }
             return -1;
@@ -1706,6 +1741,7 @@ public final class AirPlayServer {
                     audioUsesStreamConnections = false;
                     audioStreamId = 0;
                     audioBufferSize = 0;
+                    audioFormat = 0;
                 }
                 if (mirrorReceiver == null) {
                     mirrorStreamId = 0;
