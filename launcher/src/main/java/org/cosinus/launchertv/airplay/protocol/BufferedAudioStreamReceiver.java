@@ -114,7 +114,11 @@ final class BufferedAudioStreamReceiver {
         }
     }
 
-    /** Discards buffered RTP frames through the sequence requested by FLUSHBUFFERED. */
+    /**
+     * Discards buffered RTP frames through the sequence requested by FLUSHBUFFERED.
+     * Buffered AirPlay uses the low 23 bits of bytes 1..3 as its wire sequence;
+     * byte 1 still carries the RTP marker bit in its high bit.
+     */
     void flush() {
         discardThroughSequence = -1;
         discardThroughTimestamp = -1;
@@ -123,7 +127,7 @@ final class BufferedAudioStreamReceiver {
     }
 
     void flush(int sequence) {
-        discardThroughSequence = sequence & 0xFFFFFF;
+        discardThroughSequence = sequence & 0x7FFFFF;
         discardThroughTimestamp = -1;
         clearAnchor();
         ReceiverLog.d(TAG, "Buffered audio flush through sequence " + sequence);
@@ -311,11 +315,11 @@ final class BufferedAudioStreamReceiver {
             return;
         }
         if (discardThroughSequence >= 0) {
-            // Type 103 uses the complete 24-bit wire sequence in bytes 1..3.
-            int sequence = ((packet[1] & 0xff) << 16) | ((packet[2] & 0xff) << 8)
-                    | (packet[3] & 0xff);
-            int distance = (sequence - discardThroughSequence) & 0xFFFFFF;
-            if (distance == 0 || distance > 0x800000) {
+            // Type 103 uses the low 23 bits of bytes 1..3. The high bit of
+            // byte 1 is RTP's marker bit and is not part of the sequence.
+            int sequence = bufferedWireSequence(packet);
+            int distance = (sequence - discardThroughSequence) & 0x7FFFFF;
+            if (distance == 0 || distance > 0x400000) {
                 return;
             }
             discardThroughSequence = -1;
@@ -366,6 +370,13 @@ final class BufferedAudioStreamReceiver {
     private static long readUnsignedInt(byte[] data, int offset) {
         return ((data[offset] & 0xffL) << 24) | ((data[offset + 1] & 0xffL) << 16)
                 | ((data[offset + 2] & 0xffL) << 8) | (data[offset + 3] & 0xffL);
+    }
+
+    /** Returns the AirPlay buffered wire sequence (23 bits, marker excluded). */
+    private static int bufferedWireSequence(byte[] packet) {
+        return ((packet[1] & 0x7F) << 16)
+                | ((packet[2] & 0xFF) << 8)
+                | (packet[3] & 0xFF);
     }
 
     private static long readLong(byte[] data, int offset) {

@@ -275,17 +275,15 @@ public final class AirPlayServer {
         }
     }
 
-    private void claimStreaming(Connection connection) {
-        Connection previous;
-        synchronized (this) {
-            previous = streamingConnection;
-            streamingConnection = connection;
-        }
+    private synchronized void claimStreaming(Connection connection) {
+        Connection previous = streamingConnection;
         if (previous != null && previous != connection) {
             ReceiverLog.i(TAG, "New client takes over from " + previous.remoteAddress);
-            previous.stopStreams();
-            previous.closeEventSocket();
+            // Close the old control connection as well as its media sockets. This prevents
+            // a stale sender from issuing /stop, /rate or /scrub after takeover.
+            previous.close();
         }
+        streamingConnection = connection;
     }
 
     private void activateAudioReceiver(AudioStreamReceiver receiver) {
@@ -706,13 +704,15 @@ public final class AirPlayServer {
             } else if (method.equals("POST") && path.equals("/stop")) {
                 // Some AirPlay 2 senders use /stop before TEARDOWN. Release native
                 // audio and mirroring sockets here so the next sender can claim them.
-                stopStreams();
-                listener.onVideoUrlStopped();
-                listener.onPhotoStopped();
+                if (isStreamingOwner()) {
+                    stopStreams();
+                    listener.onVideoUrlStopped();
+                    listener.onPhotoStopped();
+                }
             } else if (method.equals("POST") && path.equals("/rate")) {
-                handleVideoRate(request);
+                if (isStreamingOwner()) handleVideoRate(request);
             } else if (method.equals("POST") && path.equals("/scrub")) {
-                handleVideoScrub(request);
+                if (isStreamingOwner()) handleVideoScrub(request);
             } else if (method.equals("POST") && path.equals("/reverse")) {
                 response.status(101, "Switching Protocols");
                 response.header("Upgrade", "PTTH/1.0");
@@ -725,6 +725,7 @@ public final class AirPlayServer {
             } else if (method.equals("PUT") && path.startsWith("/photo")) {
                 String action = request.header("X-Apple-AssetAction");
                 if (request.body.length > 0 && (action == null || !action.equals("cacheOnly"))) {
+                    claimStreaming(this);
                     listener.onPhoto(request.body);
                 } else if ("displayCached".equals(action)) {
                     response.status(412, "Precondition Failed");
@@ -1672,7 +1673,7 @@ public final class AirPlayServer {
                     Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
                     Object value = body.get("flushUntilSeq");
                     if (value instanceof Number) {
-                        return ((Number) value).intValue() & 0xFFFFFF;
+                        return ((Number) value).intValue() & 0x7FFFFF;
                     }
                 } catch (RuntimeException error) {
                     ReceiverLog.d(TAG, "Ignoring malformed FLUSHBUFFERED body");
@@ -1682,7 +1683,7 @@ public final class AirPlayServer {
             if (rtpInfo != null) {
                 long value = rtpInfoField(rtpInfo, "seq");
                 if (value >= 0) {
-                    return (int) value & 0xFFFFFF;
+                    return (int) value & 0x7FFFFF;
                 }
             }
             return -1;
