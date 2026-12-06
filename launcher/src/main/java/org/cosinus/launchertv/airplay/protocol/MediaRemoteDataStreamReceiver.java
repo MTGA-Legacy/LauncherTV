@@ -177,6 +177,13 @@ final class MediaRemoteDataStreamReceiver {
     private void serve(Socket current) {
         HapFrameOutputStream output = null;
         try {
+            // A sender may reconnect the same RTSP session after a Wi-Fi
+            // handover.  CLIENT_UPDATES_CONFIG belongs to the new DataStream
+            // connection, so do not carry the previous connection's opt-out
+            // flags into the new handshake.
+            volumeUpdatesEnabled = true;
+            outputDeviceUpdatesEnabled = true;
+            outputDeviceSelected = true;
             InputStream rawIn = new BufferedInputStream(current.getInputStream());
             OutputStream rawOut = new BufferedOutputStream(current.getOutputStream());
             DataInputStream input = new DataInputStream(new HapFrameInputStream(rawIn, readKey));
@@ -317,6 +324,7 @@ final class MediaRemoteDataStreamReceiver {
         byte[] setState = null;
         byte[] setArtwork = null;
         byte[] clientUpdatesConfig = null;
+        byte[] genericMessage = null;
         byte[] modifyOutputContext = null;
         byte[] removeOutputDevices = null;
         boolean playbackQueueRequest = false;
@@ -343,6 +351,9 @@ final class MediaRemoteDataStreamReceiver {
                 playbackQueueRequest = true;
             } else if (field.number == 21 && field.wireType == 2) {
                 clientUpdatesConfig = field.bytes;
+            } else if (field.number == 46 && field.wireType == 2) {
+                // GenericMessage is the payload used by the MRP heartbeat.
+                genericMessage = field.bytes;
             } else if (field.number == 52 && field.wireType == 2) {
                 // MODIFY_OUTPUT_CONTEXT_REQUEST_MESSAGE extension.
                 modifyOutputContext = field.bytes;
@@ -402,9 +413,10 @@ final class MediaRemoteDataStreamReceiver {
         } else if (type == 5 && setArtwork != null) {
             parseSetArtwork(setArtwork);
         } else if (type == 42) {
-            // GENERIC_MESSAGE is the MRP heartbeat. A type-0 response with
-            // the same identifier keeps the encrypted channel alive.
-            return emptyResult(identifier);
+            // GENERIC_MESSAGE is the MRP heartbeat. Preserve its payload and
+            // identifier so clients that validate the response type/content
+            // keep the DataStream connection alive.
+            return genericResult(identifier, genericMessage);
         }
         return null;
     }
@@ -715,6 +727,18 @@ final class MediaRemoteDataStreamReceiver {
         writeVarintField(result, 1, 0); // UNKNOWN_MESSAGE / empty acknowledgement
         addIdentifier(result, identifier);
         writeStringField(result, 85, UUID.randomUUID().toString().toUpperCase());
+        return result.toByteArray();
+    }
+
+    /** Returns a protocol-correct response to an MRP GenericMessage heartbeat. */
+    private byte[] genericResult(String identifier, byte[] genericMessage) {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 42); // GENERIC_MESSAGE
+        addIdentifier(result, identifier);
+        writeStringField(result, 85, UUID.randomUUID().toString().toUpperCase());
+        if (genericMessage != null) {
+            writeBytesField(result, 46, genericMessage); // GenericMessage extension
+        }
         return result.toByteArray();
     }
 
