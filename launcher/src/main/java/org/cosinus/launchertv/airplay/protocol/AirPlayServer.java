@@ -1118,24 +1118,27 @@ public final class AirPlayServer {
                 }
                 boolean nativeAudio = hasNativeAudioStream();
                 if ("play".equals(value)) {
+                    updateLocalPlaybackRate(1.0f);
                     if (nativeAudio) {
                         listener.onAudioRate(1.0f);
                     } else {
                         listener.onVideoUrlRate(1.0f);
                     }
                 } else if ("paus".equals(value)) {
+                    updateLocalPlaybackRate(0.0f);
                     if (nativeAudio) {
                         listener.onAudioRate(0.0f);
                     } else {
                         listener.onVideoUrlRate(0.0f);
                     }
                 } else if ("plps".equals(value)) {
+                    float nextRate = nowPlayingInfo != null
+                            && nowPlayingInfo.playbackRate > 0.0f ? 0.0f : 1.0f;
+                    updateLocalPlaybackRate(nextRate);
                     if (nativeAudio) {
-                        listener.onAudioRate(nowPlayingInfo != null
-                                && nowPlayingInfo.playbackRate > 0.0f ? 0.0f : 1.0f);
+                        listener.onAudioRate(nextRate);
                     } else {
-                        listener.onVideoUrlRate(nowPlayingInfo != null
-                                && nowPlayingInfo.playbackRate > 0.0f ? 0.0f : 1.0f);
+                        listener.onVideoUrlRate(nextRate);
                     }
                 } else if ("spos".equals(value)) {
                     Object params = command.get("params");
@@ -1143,6 +1146,7 @@ public final class AirPlayServer {
                         Object position = ((Map<?, ?>) params).get("kMRMediaRemoteOptionPlaybackPosition");
                         if (position instanceof Number) {
                             double seconds = ((Number) position).doubleValue();
+                            updateLocalPlaybackPosition(seconds);
                             if (nativeAudio) {
                                 listener.onAudioSeek(seconds);
                             } else {
@@ -1165,6 +1169,7 @@ public final class AirPlayServer {
                     // the Apple remote channel synchronized instead of dropping it.
                     ReceiverLog.i(TAG, "AirPlay track command " + value + " has no local queue");
                 } else if ("stop".equals(value)) {
+                    updateLocalPlaybackRate(0.0f);
                     stopStreams();
                     listener.onVideoUrlStopped();
                     listener.onPhotoStopped();
@@ -1188,31 +1193,36 @@ public final class AirPlayServer {
                 boolean nativeAudio = hasNativeAudioStream();
                 switch (command) {
                     case 1: // Play
+                        updateLocalPlaybackRate(1.0f);
                         if (nativeAudio) listener.onAudioRate(1.0f);
                         else listener.onVideoUrlRate(1.0f);
                         break;
                     case 2: // Pause
+                        updateLocalPlaybackRate(0.0f);
                         if (nativeAudio) listener.onAudioRate(0.0f);
                         else listener.onVideoUrlRate(0.0f);
                         break;
                     case 3: // TogglePlayPause
+                        float nextRate = nowPlayingInfo != null
+                                && nowPlayingInfo.playbackRate > 0.0f ? 0.0f : 1.0f;
+                        updateLocalPlaybackRate(nextRate);
                         if (nativeAudio) {
-                            listener.onAudioRate(nowPlayingInfo != null
-                                    && nowPlayingInfo.playbackRate > 0.0f ? 0.0f : 1.0f);
+                            listener.onAudioRate(nextRate);
                         } else {
-                            listener.onVideoUrlRate(nowPlayingInfo != null
-                                    && nowPlayingInfo.playbackRate > 0.0f ? 0.0f : 1.0f);
+                            listener.onVideoUrlRate(nextRate);
                         }
                         break;
                     case 4: // Stop
+                        updateLocalPlaybackRate(0.0f);
                         stopStreams();
                         listener.onVideoUrlStopped();
                         listener.onPhotoStopped();
                         break;
                     case 45: // SeekToPlaybackPosition
                         if (positionSeconds != null) {
-                            if (nativeAudio) listener.onAudioSeek(Math.max(0.0, positionSeconds));
-                            else listener.onVideoUrlScrub(Math.max(0.0, positionSeconds));
+                            double position = Math.max(0.0, positionSeconds);
+                            updateLocalPlaybackPosition(position);
+                            seekPlayback(position, nativeAudio);
                         }
                         break;
                     case 13: // Rewind15Seconds
@@ -1230,6 +1240,7 @@ public final class AirPlayServer {
                             if (command == 19) delta = -delta;
                         }
                         if (positionSeconds != null) {
+                            updateLocalPlaybackPosition(Math.max(0.0, positionSeconds));
                             seekPlayback(Math.max(0.0, positionSeconds), nativeAudio);
                         } else if (delta != 0.0) {
                             handleRelativeSeek(delta, nativeAudio);
@@ -1258,6 +1269,26 @@ public final class AirPlayServer {
             }
         }
 
+        private void updateLocalPlaybackRate(float rate) {
+            if (nowPlayingInfo != null && nowPlayingInfo.playbackRate != rate) {
+                nowPlayingInfo = nowPlayingInfo.withPlayback(nowPlayingInfo.durationSeconds,
+                        nowPlayingInfo.elapsedSeconds, rate);
+                listener.onNowPlaying(nowPlayingInfo);
+            }
+        }
+
+        private void updateLocalPlaybackPosition(double seconds) {
+            if (nowPlayingInfo != null) {
+                double position = Math.max(0.0, seconds);
+                if (nowPlayingInfo.durationSeconds > 0.0) {
+                    position = Math.min(nowPlayingInfo.durationSeconds, position);
+                }
+                nowPlayingInfo = nowPlayingInfo.withPlayback(nowPlayingInfo.durationSeconds,
+                        position, nowPlayingInfo.playbackRate);
+                listener.onNowPlaying(nowPlayingInfo);
+            }
+        }
+
         private void handleRelativeSeek(double deltaSeconds, boolean nativeAudio) {
             double current = nowPlayingInfo == null ? 0.0 : nowPlayingInfo.elapsedSeconds;
             double duration = nowPlayingInfo == null ? 0.0 : nowPlayingInfo.durationSeconds;
@@ -1265,6 +1296,7 @@ public final class AirPlayServer {
             if (duration > 0.0) {
                 target = Math.min(duration, target);
             }
+            updateLocalPlaybackPosition(target);
             seekPlayback(target, nativeAudio);
         }
 
