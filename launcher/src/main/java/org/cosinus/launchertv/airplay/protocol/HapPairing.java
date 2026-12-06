@@ -63,11 +63,11 @@ final class HapPairing {
         this.store = store;
     }
 
-    byte[] handlePairSetup(byte[] body) {
+    synchronized byte[] handlePairSetup(byte[] body) {
         return handlePairSetup(body, false);
     }
 
-    byte[] handlePairSetup(byte[] body, boolean transientHint) {
+    synchronized byte[] handlePairSetup(byte[] body, boolean transientHint) {
         Map<Integer, byte[]> values = HapTlv8.decode(body);
         int state = firstByte(values.get(HapTlv8.STATE));
         try {
@@ -101,7 +101,7 @@ final class HapPairing {
         return complete;
     }
 
-    byte[] handlePairVerify(byte[] body) {
+    synchronized byte[] handlePairVerify(byte[] body) {
         Map<Integer, byte[]> values = HapTlv8.decode(body);
         int state = firstByte(values.get(HapTlv8.STATE));
         try {

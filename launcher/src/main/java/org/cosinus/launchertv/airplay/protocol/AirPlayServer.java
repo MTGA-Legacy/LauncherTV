@@ -40,6 +40,12 @@ public final class AirPlayServer {
     private final byte[] airPlayTxtRecord;
     private final byte[] raopTxtRecord;
     private final PairingStore pairingStore;
+    /**
+     * HAP pairing state is keyed by sender address instead of a single TCP
+     * connection.  Apple clients normally reuse one connection, but a
+     * reconnect between SRP M1/M3/M5 is valid during Wi-Fi handover.
+     */
+    private final Map<String, HapPairing> hapPairings = new LinkedHashMap<>();
 
     private ServerSocket serverSocket;
     /** Separate TCP endpoint used by native AirPlay 2 event messages. */
@@ -127,6 +133,27 @@ public final class AirPlayServer {
         this.pairingStore = pairingStore;
         airPlayTxtRecord = MulticastDnsResponder.encodeTxtRecord(configuration.airPlayTxt());
         raopTxtRecord = MulticastDnsResponder.encodeTxtRecord(configuration.raopTxt());
+    }
+
+    private synchronized HapPairing hapPairingFor(InetAddress peer) {
+        String key = peer == null ? "unknown" : peer.getHostAddress();
+        HapPairing pairing = hapPairings.get(key);
+        if (pairing == null) {
+            pairing = new HapPairing(configuration.identitySeed,
+                    configuration.pairingIdentifier(), pairingStore == null ? null : new HapPairing.Store() {
+                        @Override
+                        public byte[] find(byte[] identifier) {
+                            return pairingStore.find(identifier);
+                        }
+
+                        @Override
+                        public void save(byte[] identifier, byte[] publicKey) {
+                            pairingStore.save(identifier, publicKey);
+                        }
+                    });
+            hapPairings.put(key, pairing);
+        }
+        return pairing;
     }
 
     public byte[] airPlayTxtRecord() {
@@ -395,18 +422,7 @@ public final class AirPlayServer {
         private boolean eventInfoSent;
         final org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay fairPlay =
                 new org.cosinus.launchertv.airplay.protocol.fairplay.FairPlay();
-        final HapPairing hapPairing = new HapPairing(configuration.identitySeed,
-                configuration.pairingIdentifier(), pairingStore == null ? null : new HapPairing.Store() {
-                    @Override
-                    public byte[] find(byte[] identifier) {
-                        return pairingStore.find(identifier);
-                    }
-
-                    @Override
-                    public void save(byte[] identifier, byte[] publicKey) {
-                        pairingStore.save(identifier, publicKey);
-                    }
-                });
+        final HapPairing hapPairing;
 
         byte[] sessionKey;
         byte[] audioInitializationVector;
@@ -467,6 +483,7 @@ public final class AirPlayServer {
             this.peerAddress = socket.getInetAddress();
             this.remoteAddress = socket.getInetAddress().getHostAddress() + ":" + socket.getPort();
             this.pairing = new LegacyPairing(configuration.identitySeed);
+            this.hapPairing = hapPairingFor(peerAddress);
         }
 
         /** Only the current RTSP owner may control the active media session. */
