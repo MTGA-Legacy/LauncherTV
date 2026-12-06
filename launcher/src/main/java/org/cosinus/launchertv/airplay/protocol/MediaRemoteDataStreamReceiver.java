@@ -280,12 +280,22 @@ final class MediaRemoteDataStreamReceiver {
             byte[] message = new byte[(int) length.value];
             System.arraycopy(messages, payloadOffset, message, 0, message.length);
             byte[] messageReply = parseProtocolMessage(message);
-            if (messageReply != null) {
+            int messageType = protocolType(message);
+            // CLIENT_UPDATES_CONFIG is special: the reference receiver emits
+            // its initial state and notifications before the identifier
+            // acknowledgement. Keep that order for clients that render the
+            // first state while waiting for the exchange response.
+            if (messageReply != null && messageType != 16) {
                 writeVarint(replies, messageReply.length);
                 replies.write(messageReply, 0, messageReply.length);
             }
-            if (protocolType(message) == 16) {
+            if (messageType == 16) {
                 // CLIENT_UPDATES_CONFIG completes the normal MRP bootstrap.
+                // pyatv's reference receiver pushes one current SET_STATE
+                // snapshot before acknowledging this subscription.  This lets
+                // Remote render a paused/playing surface immediately instead
+                // of waiting for a later GET_STATE request.
+                appendMessage(replies, stateResult(null));
                 // Advertise the receiver's volume capabilities immediately so
                 // Remote clients can enable their volume slider without waiting
                 // for a later unsolicited update.
@@ -298,6 +308,9 @@ final class MediaRemoteDataStreamReceiver {
                     appendMessage(replies, outputDeviceUpdateMessage(listener.currentVolume()));
                 }
                 appendMessage(replies, deviceInfoUpdateMessage());
+                if (messageReply != null) {
+                    appendMessage(replies, messageReply);
+                }
             }
             offset = nextOffset;
         }
