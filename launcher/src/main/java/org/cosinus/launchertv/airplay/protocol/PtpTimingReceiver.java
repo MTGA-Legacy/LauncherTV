@@ -49,7 +49,7 @@ final class PtpTimingReceiver {
 
         ClockSample(long monoNanos) {
             this.monoNanos = monoNanos;
-            this.wallNanos = wallNanosAt(monoNanos);
+            this.wallNanos = PtpTimingReceiver.wallClockNanosAt(monoNanos);
         }
 
         static ClockSample now() {
