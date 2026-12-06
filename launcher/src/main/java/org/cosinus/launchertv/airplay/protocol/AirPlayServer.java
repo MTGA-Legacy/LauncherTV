@@ -340,7 +340,9 @@ public final class AirPlayServer {
         AudioStreamReceiver audioReceiver;
         BufferedAudioStreamReceiver bufferedAudioReceiver;
         MediaDataControlReceiver mediaDataControlReceiver;
+        MediaRemoteDataStreamReceiver mediaRemoteDataStreamReceiver;
         long mirrorStreamId;
+        long mediaRemoteStreamId;
         long audioStreamId;
         long audioBufferSize;
         long audioFormat;
@@ -552,6 +554,8 @@ public final class AirPlayServer {
                 any = true;
             }
             stopMediaDataControl();
+            stopMediaRemoteDataStream();
+            mediaRemoteStreamId = 0;
             if (audioReceiver == null && bufferedAudioReceiver == null) {
                 audioUsesStreamConnections = false;
                 audioStreamConnectionsList = false;
@@ -1104,6 +1108,64 @@ public final class AirPlayServer {
             }
         }
 
+        /** Applies commands received over the AirPlay 2 type 130 MRP channel. */
+        private void handleMediaRemoteCommand(int command, Double positionSeconds, Float volume) {
+            try {
+                if (volume != null) {
+                    float normalized = Math.max(0.0f, Math.min(1.0f, volume.floatValue()));
+                    audioVolumeDb = normalized <= 0.0001f
+                            ? -144.0f : (float) (20.0 * Math.log10(normalized));
+                    listener.onVolume(audioVolumeDb);
+                    return;
+                }
+                boolean nativeAudio = hasNativeAudioStream();
+                switch (command) {
+                    case 1: // Play
+                        if (nativeAudio) listener.onAudioRate(1.0f);
+                        else listener.onVideoUrlRate(1.0f);
+                        break;
+                    case 2: // Pause
+                        if (nativeAudio) listener.onAudioRate(0.0f);
+                        else listener.onVideoUrlRate(0.0f);
+                        break;
+                    case 3: // TogglePlayPause
+                        if (nativeAudio) {
+                            listener.onAudioRate(nowPlayingInfo != null
+                                    && nowPlayingInfo.playbackRate > 0.0f ? 0.0f : 1.0f);
+                        } else {
+                            listener.onVideoUrlRate(nowPlayingInfo != null
+                                    && nowPlayingInfo.playbackRate > 0.0f ? 0.0f : 1.0f);
+                        }
+                        break;
+                    case 4: // Stop
+                        stopStreams();
+                        listener.onVideoUrlStopped();
+                        listener.onPhotoStopped();
+                        break;
+                    case 45: // SeekToPlaybackPosition
+                        if (positionSeconds != null) {
+                            if (nativeAudio) listener.onAudioSeek(Math.max(0.0, positionSeconds));
+                            else listener.onVideoUrlScrub(Math.max(0.0, positionSeconds));
+                        }
+                        break;
+                    case 13: // Rewind15Seconds
+                    case 15: // Rewind30Seconds
+                    case 18: // SkipForward (when options carry a position)
+                    case 19: // SkipBackward (when options carry a position)
+                        if (positionSeconds != null) {
+                            if (nativeAudio) listener.onAudioSeek(Math.max(0.0, positionSeconds));
+                            else listener.onVideoUrlScrub(Math.max(0.0, positionSeconds));
+                        }
+                        break;
+                    default:
+                        ReceiverLog.d(TAG, "Ignoring unsupported MediaRemote command " + command);
+                        break;
+                }
+            } catch (RuntimeException error) {
+                ReceiverLog.w(TAG, "Invalid AirPlay MediaRemote data command", error);
+            }
+        }
+
         private synchronized boolean hasNativeAudioStream() {
             return audioReceiver != null || bufferedAudioReceiver != null;
         }
@@ -1331,7 +1393,33 @@ public final class AirPlayServer {
                     Map<String, Object> stream = (Map<String, Object>) item;
                     long type = longValue(stream.get("type"));
                     Map<String, Object> replyStream = new LinkedHashMap<>();
-                    if (type == 110) {
+                    if (type == 130) {
+                        // AirPlay 2 remote control uses a dedicated encrypted
+                        // MediaRemote data channel.  It is negotiated before
+                        // media streams and has no RTP/control port pair.
+                        long seed = longValue(stream.get("seed"));
+                        byte[] secret = hapPairing.sharedSecret();
+                        if (secret == null) {
+                            throw new IllegalStateException("MediaRemote stream has no HAP shared secret");
+                        }
+                        synchronized (this) {
+                            stopMediaRemoteDataStream();
+                            mediaRemoteDataStreamReceiver = new MediaRemoteDataStreamReceiver(secret, seed,
+                                    socket.getInetAddress(), new MediaRemoteDataStreamReceiver.Listener() {
+                                        @Override
+                                        public void onCommand(int command, Double positionSeconds, Float volume) {
+                                            handleMediaRemoteCommand(command, positionSeconds, volume);
+                                        }
+                                    });
+                            mediaRemoteDataStreamReceiver.start();
+                        }
+                        replyStream.put("type", 130L);
+                        mediaRemoteStreamId = streamId(stream.get("streamID"));
+                        replyStream.put("streamID", mediaRemoteStreamId);
+                        replyStream.put("dataPort", (long) mediaRemoteDataStreamReceiver.port());
+                        ReceiverLog.i(TAG, "MediaRemote stream on port "
+                                + mediaRemoteDataStreamReceiver.port() + " seed=" + seed);
+                    } else if (type == 110) {
                         mirrorStreamId = streamId(stream.get("streamID"));
                         Object requestedConnections = stream.get("streamConnections");
                         mirrorStreamConnectionsList = requestedConnections instanceof List;
@@ -1502,6 +1590,13 @@ public final class AirPlayServer {
                     stream.put("audioBufferSize", audioBufferSize);
                     streams.add(stream);
                 }
+                if (mediaRemoteDataStreamReceiver != null) {
+                    Map<String, Object> stream = new LinkedHashMap<>();
+                    stream.put("type", 130L);
+                    stream.put("streamID", mediaRemoteStreamId == 0 ? 1L : mediaRemoteStreamId);
+                    stream.put("dataPort", (long) mediaRemoteDataStreamReceiver.port());
+                    streams.add(stream);
+                }
             }
             // AirPlay feedback is a stream inventory. The empty inventory is
             // still significant and must be encoded as {streams: []}; an empty
@@ -1629,6 +1724,13 @@ public final class AirPlayServer {
             if (mediaDataControlReceiver != null) {
                 mediaDataControlReceiver.stop();
                 mediaDataControlReceiver = null;
+            }
+        }
+
+        private void stopMediaRemoteDataStream() {
+            if (mediaRemoteDataStreamReceiver != null) {
+                mediaRemoteDataStreamReceiver.stop();
+                mediaRemoteDataStreamReceiver = null;
             }
         }
 
@@ -1793,17 +1895,20 @@ public final class AirPlayServer {
             Object streams = body.get("streams");
             boolean teardownAudio = false;
             boolean teardownVideo = false;
+            boolean teardownRemote = false;
             if (streams instanceof List) {
                 for (Object item : (List<?>) streams) {
                     if (item instanceof Map) {
                         long type = longValue(((Map<?, ?>) item).get("type"));
                         teardownAudio |= type == 96 || type == 103;
                         teardownVideo |= type == 110;
+                        teardownRemote |= type == 130;
                     }
                 }
             } else {
                 teardownAudio = true;
                 teardownVideo = true;
+                teardownRemote = true;
             }
             synchronized (this) {
                 if (teardownAudio && audioReceiver != null) {
@@ -1824,12 +1929,17 @@ public final class AirPlayServer {
                     mirrorReceiver = null;
                     listener.onMirroringStopped();
                 }
+                if (teardownRemote) {
+                    stopMediaRemoteDataStream();
+                }
                 if (audioReceiver == null && bufferedAudioReceiver == null && mirrorReceiver == null
+                        && mediaRemoteDataStreamReceiver == null
                         && timingClient != null) {
                     timingClient.stop();
                     timingClient = null;
                 }
                 if (audioReceiver == null && bufferedAudioReceiver == null && mirrorReceiver == null
+                        && mediaRemoteDataStreamReceiver == null
                         && ptpTimingReceiver != null) {
                     ptpTimingReceiver.stop();
                     ptpTimingReceiver = null;
@@ -1848,7 +1958,8 @@ public final class AirPlayServer {
                 // The event channel belongs to the media session. Release it
                 // after the last stream so stale encrypted commands cannot leak
                 // into a later SETUP on the same RTSP connection.
-                if (audioReceiver == null && bufferedAudioReceiver == null && mirrorReceiver == null) {
+                if (audioReceiver == null && bufferedAudioReceiver == null && mirrorReceiver == null
+                        && mediaRemoteDataStreamReceiver == null) {
                     closeEventSocket();
                     recorded = false;
                 }

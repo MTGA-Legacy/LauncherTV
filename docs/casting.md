@@ -63,4 +63,8 @@ AirPlay 2 的 `POST /feedback` 会返回当前音频、镜像流的端口和
 `streamID`，并处理 `FLUSHBUFFERED` 与 `SETMAGICCOOKIE`，让缓冲音频在切歌或跳转后
 及时清空本地播放队列。
 
+AirPlay 2 远程控制会先以 type 130 建立独立的 MediaRemote 数据端口。该端口使用
+HAP DataStream 密钥和 32 字节数据帧，载荷中的 MRP protobuf 命令会接入现有播放、
+暂停、停止、跳转和音量回调；`POST /feedback` 会持续返回该端口，便于发送端重连。
+
 该服务不实现 Miracast，也不修改系统投屏应用。卸载 MTGA LauncherTV 会同时移除其投屏服务。

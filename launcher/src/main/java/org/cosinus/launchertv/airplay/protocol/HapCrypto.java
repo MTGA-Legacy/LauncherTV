@@ -33,6 +33,11 @@ final class HapCrypto {
         };
     }
 
+    /** Direction keys for the AirPlay 2 type 130 MediaRemote data channel. */
+    static byte[][] mediaRemoteDataStreamKeys(byte[] sharedSecret, long seed) {
+        return mediaDataControlKeys(sharedSecret, seed);
+    }
+
     static byte[] nonce(String tag) {
         byte[] nonce = new byte[12];
         byte[] text = tag.getBytes(UTF8);

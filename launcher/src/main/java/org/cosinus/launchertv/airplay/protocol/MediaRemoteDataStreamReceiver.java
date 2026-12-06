@@ -1,0 +1,502 @@
+package org.cosinus.launchertv.airplay.protocol;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.Charset;
+import java.util.Map;
+import java.util.LinkedHashMap;
+
+/**
+ * AirPlay 2 type 130 MediaRemote data channel.
+ *
+ * <p>The channel is a sender initiated TCP connection. HAP framing protects the
+ * stream and the decrypted payload contains 32 byte data headers followed by a
+ * binary plist whose {@code params.data} value contains length prefixed MRP
+ * protobuf messages. Only the small command subset needed by the launcher is
+ * decoded here; unknown messages are acknowledged and ignored.</p>
+ */
+final class MediaRemoteDataStreamReceiver {
+
+    interface Listener {
+        void onCommand(int command, Double positionSeconds, Float volume);
+    }
+
+    private static final String TAG = "AirPlayMediaRemote";
+    private static final Charset ASCII = Charset.forName("US-ASCII");
+    private static final int HEADER_LENGTH = 32;
+    private static final int MAXIMUM_MESSAGE = 1024 * 1024;
+    private static final int MAXIMUM_PROTOBUF = 256 * 1024;
+
+    private final ServerSocket server;
+    private final InetAddress expectedPeer;
+    private final byte[] readKey;
+    private final byte[] writeKey;
+    private final Listener listener;
+    private Thread acceptThread;
+    private volatile Thread readerThread;
+    private volatile Socket socket;
+    private volatile boolean running;
+
+    MediaRemoteDataStreamReceiver(byte[] sharedSecret, long seed, InetAddress expectedPeer,
+            Listener listener) throws IOException {
+        if (sharedSecret == null) {
+            throw new IllegalArgumentException("MediaRemote requires an HAP shared secret");
+        }
+        this.expectedPeer = expectedPeer;
+        this.listener = listener;
+        byte[][] keys = HapCrypto.mediaRemoteDataStreamKeys(sharedSecret, seed);
+        // The sender writes with DataStream-Output and reads DataStream-Input.
+        readKey = keys[0];
+        writeKey = keys[1];
+        server = new ServerSocket(0);
+        server.setReuseAddress(true);
+    }
+
+    int port() {
+        return server.getLocalPort();
+    }
+
+    void start() {
+        running = true;
+        acceptThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                acceptLoop();
+            }
+        }, "AirPlayMediaRemoteAccept");
+        acceptThread.start();
+    }
+
+    void stop() {
+        running = false;
+        try {
+            server.close();
+        } catch (IOException ignored) {
+        }
+        Socket current = socket;
+        if (current != null) {
+            try {
+                current.close();
+            } catch (IOException ignored) {
+            }
+        }
+        Thread reader = readerThread;
+        if (reader != null) {
+            reader.interrupt();
+        }
+        if (acceptThread != null) {
+            acceptThread.interrupt();
+            acceptThread = null;
+        }
+    }
+
+    private void acceptLoop() {
+        while (running) {
+            Socket accepted = null;
+            try {
+                accepted = server.accept();
+                accepted.setTcpNoDelay(true);
+                accepted.setKeepAlive(true);
+                if (expectedPeer != null && !expectedPeer.equals(accepted.getInetAddress())) {
+                    ReceiverLog.w(TAG, "Rejecting MediaRemote connection from "
+                            + accepted.getInetAddress().getHostAddress());
+                    accepted.close();
+                    accepted = null;
+                    continue;
+                }
+                Socket previous = socket;
+                socket = accepted;
+                if (previous != null) {
+                    try {
+                        previous.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+                final Socket current = accepted;
+                readerThread = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        serve(current);
+                    }
+                }, "AirPlayMediaRemoteReader");
+                readerThread.start();
+                accepted = null;
+            } catch (IOException error) {
+                if (running) {
+                    ReceiverLog.w(TAG, "MediaRemote accept failed", error);
+                }
+            } finally {
+                if (accepted != null) {
+                    try {
+                        accepted.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    private void serve(Socket current) {
+        try {
+            InputStream rawIn = new BufferedInputStream(current.getInputStream());
+            OutputStream rawOut = new BufferedOutputStream(current.getOutputStream());
+            DataInputStream input = new DataInputStream(new HapFrameInputStream(rawIn, readKey));
+            HapFrameOutputStream output = new HapFrameOutputStream(rawOut, writeKey);
+            while (running && socket == current) {
+                byte[] header = readFully(input, HEADER_LENGTH);
+                if (header == null) {
+                    break;
+                }
+                long size = unsignedInt(header, 0);
+                if (size < HEADER_LENGTH || size > MAXIMUM_MESSAGE) {
+                    throw new IOException("Invalid MediaRemote frame size " + size);
+                }
+                byte[] payload = new byte[(int) size - HEADER_LENGTH];
+                input.readFully(payload);
+                String kind = new String(header, 4, 4, ASCII);
+                String command = new String(header, 16, 4, ASCII);
+                ReceiverLog.d(TAG, "MediaRemote " + kind + "/" + command
+                        + " (" + payload.length + " bytes)");
+                if ("sync".equals(kind)) {
+                    byte[] replyPayload = handlePayload(payload);
+                    writeReply(output, header, replyPayload);
+                }
+            }
+        } catch (IOException | RuntimeException error) {
+            if (running && socket == current) {
+                ReceiverLog.i(TAG, "MediaRemote connection ended: " + error);
+            }
+        } finally {
+            if (socket == current) {
+                socket = null;
+            }
+            try {
+                current.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private byte[] handlePayload(byte[] payload) {
+        if (payload.length == 0) {
+            return null;
+        }
+        Map<String, Object> envelope = BinaryPropertyList.parseDictionary(payload);
+        Object params = envelope.get("params");
+        if (!(params instanceof Map)) {
+            return null;
+        }
+        Object data = ((Map<?, ?>) params).get("data");
+        if (!(data instanceof byte[])) {
+            return null;
+        }
+        byte[] messages = (byte[]) data;
+        int offset = 0;
+        byte[] reply = null;
+        while (offset < messages.length) {
+            Varint length = readVarint(messages, offset);
+            if (length == null || length.value < 0 || length.value > MAXIMUM_PROTOBUF
+                    || length.value > messages.length - length.nextOffset) {
+                throw new IllegalArgumentException("Invalid MediaRemote protobuf length");
+            }
+            byte[] message = new byte[(int) length.value];
+            System.arraycopy(messages, length.nextOffset, message, 0, message.length);
+            byte[] messageReply = parseProtocolMessage(message);
+            if (messageReply != null) {
+                reply = messageReply;
+            }
+            offset = length.nextOffset + message.length;
+        }
+        return reply == null ? null : wrapMessage(reply);
+    }
+
+    private byte[] parseProtocolMessage(byte[] message) {
+        ProtoReader reader = new ProtoReader(message);
+        int type = -1;
+        byte[] sendCommand = null;
+        byte[] setVolume = null;
+        byte[] setState = null;
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null) {
+                return null;
+            }
+            if (field.number == 1 && field.wireType == 0) {
+                type = (int) field.varint;
+            } else if (field.number == 6 && field.wireType == 2) {
+                sendCommand = field.bytes;
+            } else if (field.number == 55 && field.wireType == 2) {
+                setVolume = field.bytes;
+            } else if (field.number == 9 && field.wireType == 2) {
+                setState = field.bytes;
+            }
+        }
+        if (type == 1 && sendCommand != null) {
+            parseSendCommand(sendCommand);
+            return sendCommandResult();
+        } else if (type == 51 && setVolume != null) {
+            parseSetVolume(setVolume);
+        } else if (type == 4 && setState != null) {
+            parseSetState(setState);
+        }
+        return null;
+    }
+
+    private void parseSendCommand(byte[] data) {
+        ProtoReader reader = new ProtoReader(data);
+        int command = 0;
+        Double position = null;
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null) {
+                return;
+            }
+            if (field.number == 1 && field.wireType == 0) {
+                command = (int) field.varint;
+            } else if (field.number == 2 && field.wireType == 2) {
+                position = playbackPosition(field.bytes);
+            }
+        }
+        if (command != 0) {
+            listener.onCommand(command, position, null);
+        }
+    }
+
+    private Double playbackPosition(byte[] options) {
+        ProtoReader reader = new ProtoReader(options);
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null) {
+                return null;
+            }
+            if (field.number == 9 && field.wireType == 1) {
+                return Double.longBitsToDouble(field.fixed64);
+            }
+        }
+        return null;
+    }
+
+    private void parseSetVolume(byte[] data) {
+        ProtoReader reader = new ProtoReader(data);
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null) {
+                return;
+            }
+            if (field.number == 1 && field.wireType == 5) {
+                listener.onCommand(0, null, Float.intBitsToFloat(field.fixed32));
+                return;
+            }
+        }
+    }
+
+    private void parseSetState(byte[] data) {
+        ProtoReader reader = new ProtoReader(data);
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null) {
+                return;
+            }
+            if (field.number == 6 && field.wireType == 0) {
+                // PlaybackState: Playing=1, Paused=2, Stopped=3.
+                int state = (int) field.varint;
+                if (state == 1) {
+                    listener.onCommand(1, null, null);
+                } else if (state == 2 || state == 3) {
+                    listener.onCommand(2, null, null);
+                }
+            }
+        }
+    }
+
+    private byte[] sendCommandResult() {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 2); // SEND_COMMAND_RESULT_MESSAGE
+        ByteArrayOutputStream status = new ByteArrayOutputStream();
+        writeVarintField(status, 1, 0); // SendError.NoError
+        writeVarintField(status, 2, 0); // HandlerReturnStatus.Success
+        writeBytesField(result, 7, status.toByteArray());
+        return result.toByteArray();
+    }
+
+    private byte[] wrapMessage(byte[] message) {
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        writeVarint(data, message.length);
+        data.write(message, 0, message.length);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("data", data.toByteArray());
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("params", params);
+        return BinaryPropertyList.write(envelope);
+    }
+
+    private void writeReply(HapFrameOutputStream output, byte[] request, byte[] payload) throws IOException {
+        int size = HEADER_LENGTH + (payload == null ? 0 : payload.length);
+        byte[] reply = new byte[HEADER_LENGTH];
+        writeInt(reply, 0, size);
+        System.arraycopy("rply".getBytes(ASCII), 0, reply, 4, 4);
+        System.arraycopy(request, 20, reply, 20, 8);
+        output.write(reply);
+        if (payload != null) {
+            output.write(payload);
+        }
+        output.flush();
+    }
+
+    private static void writeVarintField(ByteArrayOutputStream out, int field, long value) {
+        writeVarint(out, ((long) field << 3));
+        writeVarint(out, value);
+    }
+
+    private static void writeBytesField(ByteArrayOutputStream out, int field, byte[] value) {
+        writeVarint(out, ((long) field << 3) | 2L);
+        writeVarint(out, value.length);
+        out.write(value, 0, value.length);
+    }
+
+    private static void writeVarint(ByteArrayOutputStream out, long value) {
+        do {
+            int current = (int) (value & 0x7f);
+            value >>>= 7;
+            if (value != 0) {
+                current |= 0x80;
+            }
+            out.write(current);
+        } while (value != 0);
+    }
+
+    private static byte[] readFully(InputStream input, int length) throws IOException {
+        byte[] result = new byte[length];
+        int offset = 0;
+        while (offset < length) {
+            int count = input.read(result, offset, length - offset);
+            if (count < 0) {
+                return offset == 0 ? null : throwEof();
+            }
+            offset += count;
+        }
+        return result;
+    }
+
+    private static byte[] throwEof() throws EOFException {
+        throw new EOFException("MediaRemote frame ended inside header");
+    }
+
+    private static long unsignedInt(byte[] data, int offset) {
+        return ((data[offset] & 0xffL) << 24) | ((data[offset + 1] & 0xffL) << 16)
+                | ((data[offset + 2] & 0xffL) << 8) | (data[offset + 3] & 0xffL);
+    }
+
+    private static void writeInt(byte[] data, int offset, int value) {
+        data[offset] = (byte) (value >>> 24);
+        data[offset + 1] = (byte) (value >>> 16);
+        data[offset + 2] = (byte) (value >>> 8);
+        data[offset + 3] = (byte) value;
+    }
+
+    private static Varint readVarint(byte[] data, int offset) {
+        long value = 0;
+        for (int i = 0; i < 10 && offset + i < data.length; i++) {
+            int current = data[offset + i] & 0xff;
+            value |= (long) (current & 0x7f) << (i * 7);
+            if ((current & 0x80) == 0) {
+                return new Varint(value, offset + i + 1);
+            }
+        }
+        return null;
+    }
+
+    private static final class Varint {
+        final long value;
+        final int nextOffset;
+
+        Varint(long value, int nextOffset) {
+            this.value = value;
+            this.nextOffset = nextOffset;
+        }
+    }
+
+    private static final class Field {
+        final int number;
+        final int wireType;
+        final long varint;
+        final long fixed64;
+        final int fixed32;
+        final byte[] bytes;
+
+        Field(int number, int wireType, long varint, long fixed64, int fixed32, byte[] bytes) {
+            this.number = number;
+            this.wireType = wireType;
+            this.varint = varint;
+            this.fixed64 = fixed64;
+            this.fixed32 = fixed32;
+            this.bytes = bytes;
+        }
+    }
+
+    private static final class ProtoReader {
+        private final byte[] data;
+        private int offset;
+
+        ProtoReader(byte[] data) {
+            this.data = data;
+        }
+
+        boolean hasNext() {
+            return offset < data.length;
+        }
+
+        Field next() {
+            Varint key = readVarint(data, offset);
+            if (key == null || key.value > Integer.MAX_VALUE) {
+                return null;
+            }
+            offset = key.nextOffset;
+            int number = (int) (key.value >>> 3);
+            int wireType = (int) (key.value & 7);
+            if (number <= 0) {
+                return null;
+            }
+            if (wireType == 0) {
+                Varint value = readVarint(data, offset);
+                if (value == null) return null;
+                offset = value.nextOffset;
+                return new Field(number, wireType, value.value, 0, 0, null);
+            }
+            if (wireType == 1) {
+                if (offset + 8 > data.length) return null;
+                long value = ByteBuffer.wrap(data, offset, 8).order(ByteOrder.LITTLE_ENDIAN).getLong();
+                offset += 8;
+                return new Field(number, wireType, 0, value, 0, null);
+            }
+            if (wireType == 2) {
+                Varint length = readVarint(data, offset);
+                if (length == null || length.value < 0 || length.value > MAXIMUM_PROTOBUF
+                        || length.value > data.length - length.nextOffset) return null;
+                offset = length.nextOffset;
+                byte[] value = new byte[(int) length.value];
+                System.arraycopy(data, offset, value, 0, value.length);
+                offset += value.length;
+                return new Field(number, wireType, 0, 0, 0, value);
+            }
+            if (wireType == 5) {
+                if (offset + 4 > data.length) return null;
+                int value = ByteBuffer.wrap(data, offset, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+                offset += 4;
+                return new Field(number, wireType, 0, 0, value, null);
+            }
+            return null;
+        }
+    }
+}
