@@ -346,6 +346,12 @@ public final class AirPlayServer {
         long audioFormat;
         /** True when the sender selected the modern streamConnections audio layout. */
         boolean audioUsesStreamConnections;
+        /** AirPlay sends this as a list of connection dictionaries on modern clients. */
+        boolean audioStreamConnectionsList;
+        /** Whether the mirror stream used the modern connection layout. */
+        boolean mirrorUsesStreamConnections;
+        /** Whether the mirror stream used the list-of-dictionaries layout. */
+        boolean mirrorStreamConnectionsList;
         float audioVolumeDb;
         NowPlayingInfo nowPlayingInfo;
         boolean announcedClient;
@@ -538,9 +544,14 @@ public final class AirPlayServer {
             stopMediaDataControl();
             if (audioReceiver == null && bufferedAudioReceiver == null) {
                 audioUsesStreamConnections = false;
+                audioStreamConnectionsList = false;
                 audioStreamId = 0;
                 audioBufferSize = 0;
                 audioFormat = 0;
+            }
+            if (mirrorReceiver == null) {
+                mirrorUsesStreamConnections = false;
+                mirrorStreamConnectionsList = false;
             }
             if (timingClient != null) {
                 timingClient.stop();
@@ -1306,6 +1317,9 @@ public final class AirPlayServer {
                     Map<String, Object> replyStream = new LinkedHashMap<>();
                     if (type == 110) {
                         mirrorStreamId = streamId(stream.get("streamID"));
+                        Object requestedConnections = stream.get("streamConnections");
+                        mirrorUsesStreamConnections = hasStreamConnections(requestedConnections);
+                        mirrorStreamConnectionsList = requestedConnections instanceof List;
                         long connectionIdentifier = longValue(stream.get("streamConnectionID"));
                         if (connectionIdentifier == 0) {
                             connectionIdentifier = mirrorStreamId;
@@ -1344,7 +1358,9 @@ public final class AirPlayServer {
                             sampleRate = 44100;
                         }
                         boolean usingScreen = Boolean.TRUE.equals(stream.get("usingScreen"));
-                        audioUsesStreamConnections = stream.get("streamConnections") instanceof Map;
+                        Object requestedConnections = stream.get("streamConnections");
+                        audioUsesStreamConnections = hasStreamConnections(requestedConnections);
+                        audioStreamConnectionsList = requestedConnections instanceof List;
                         int clientControlPort = streamPort(stream, "streamConnectionTypeRTCP", "controlPort");
                         Long mediaDataControlSeed = mediaDataControlSeed(stream);
                         audioStreamId = streamId(stream.get("streamID"));
@@ -1388,7 +1404,7 @@ public final class AirPlayServer {
                                 replyStream.put("controlPort", (long) bufferedAudioReceiver.controlPort());
                                 if (audioUsesStreamConnections) {
                                     addStreamConnections(replyStream, bufferedAudioReceiver.dataPort(),
-                                            bufferedAudioReceiver.controlPort());
+                                            bufferedAudioReceiver.controlPort(), audioStreamConnectionsList);
                                     startMediaDataControl(mediaDataControlSeed, replyStream);
                                     replyStream.put("arrivalToRenderLatencyMs", 27L);
                                 }
@@ -1403,7 +1419,7 @@ public final class AirPlayServer {
                                 replyStream.put("controlPort", (long) audioReceiver.controlPort());
                                 if (audioUsesStreamConnections) {
                                     addStreamConnections(replyStream, audioReceiver.dataPort(),
-                                            audioReceiver.controlPort());
+                                            audioReceiver.controlPort(), audioStreamConnectionsList);
                                     startMediaDataControl(mediaDataControlSeed, replyStream);
                                     replyStream.put("arrivalToRenderLatencyMs", 27L);
                                 }
@@ -1436,7 +1452,7 @@ public final class AirPlayServer {
                     // Modern AirPlay 2 senders read the nested connection map
                     // after a feedback/reconnect exchange.  Mirror data is a
                     // single TCP stream, so only the RTP connection is present.
-                    addRtpStreamConnection(stream, mirrorReceiver.localPort());
+                    addRtpStreamConnection(stream, mirrorReceiver.localPort(), mirrorStreamConnectionsList);
                     streams.add(stream);
                 }
                 if (audioReceiver != null) {
@@ -1446,7 +1462,8 @@ public final class AirPlayServer {
                     stream.put("dataPort", (long) audioReceiver.dataPort());
                     stream.put("controlPort", (long) audioReceiver.controlPort());
                     if (audioUsesStreamConnections) {
-                        addStreamConnections(stream, audioReceiver.dataPort(), audioReceiver.controlPort());
+                        addStreamConnections(stream, audioReceiver.dataPort(), audioReceiver.controlPort(),
+                                audioStreamConnectionsList);
                         addMediaDataControlPort(stream);
                     }
                     stream.put("audioFormat", audioFormat);
@@ -1461,7 +1478,7 @@ public final class AirPlayServer {
                     stream.put("controlPort", (long) bufferedAudioReceiver.controlPort());
                     if (audioUsesStreamConnections) {
                         addStreamConnections(stream, bufferedAudioReceiver.dataPort(),
-                                bufferedAudioReceiver.controlPort());
+                                bufferedAudioReceiver.controlPort(), audioStreamConnectionsList);
                         addMediaDataControlPort(stream);
                     }
                     stream.put("audioFormat", audioFormat);
@@ -1501,13 +1518,11 @@ public final class AirPlayServer {
         /** Reads a modern nested stream port, falling back to the flat field. */
         private int streamPort(Map<String, Object> stream, String connectionType, String flatKey) {
             Object connections = stream.get("streamConnections");
-            if (connections instanceof Map) {
-                Object descriptor = ((Map<?, ?>) connections).get(connectionType);
-                if (descriptor instanceof Map) {
-                    long port = longValue(((Map<?, ?>) descriptor).get("streamConnectionKeyPort"));
-                    if (port > 0 && port <= 65535) {
-                        return (int) port;
-                    }
+            Object descriptor = connectionDescriptor(connections, connectionType);
+            if (descriptor instanceof Map) {
+                long port = longValue(((Map<?, ?>) descriptor).get("streamConnectionKeyPort"));
+                if (port > 0 && port <= 65535) {
+                    return (int) port;
                 }
             }
             long port = longValue(stream.get(flatKey));
@@ -1515,23 +1530,32 @@ public final class AirPlayServer {
         }
 
         /** Publishes both AirPlay 1 style and modern stream connection ports. */
-        private void addStreamConnections(Map<String, Object> stream, int dataPort, int controlPort) {
-            Map<String, Object> connections = new LinkedHashMap<>();
+        private void addStreamConnections(Map<String, Object> stream, int dataPort, int controlPort,
+                boolean listForm) {
             Map<String, Object> rtp = new LinkedHashMap<>();
             rtp.put("streamConnectionKeyPort", (long) dataPort);
             Map<String, Object> rtcp = new LinkedHashMap<>();
             rtcp.put("streamConnectionKeyPort", (long) controlPort);
-            connections.put("streamConnectionTypeRTP", rtp);
-            connections.put("streamConnectionTypeRTCP", rtcp);
-            stream.put("streamConnections", connections);
+            if (listForm) {
+                List<Object> connections = new ArrayList<>();
+                Map<String, Object> rtpEntry = new LinkedHashMap<>();
+                rtpEntry.put("streamConnectionTypeRTP", rtp);
+                Map<String, Object> rtcpEntry = new LinkedHashMap<>();
+                rtcpEntry.put("streamConnectionTypeRTCP", rtcp);
+                connections.add(rtpEntry);
+                connections.add(rtcpEntry);
+                stream.put("streamConnections", connections);
+            } else {
+                Map<String, Object> connections = new LinkedHashMap<>();
+                connections.put("streamConnectionTypeRTP", rtp);
+                connections.put("streamConnectionTypeRTCP", rtcp);
+                stream.put("streamConnections", connections);
+            }
         }
 
         private Long mediaDataControlSeed(Map<String, Object> stream) {
             Object connections = stream.get("streamConnections");
-            if (!(connections instanceof Map)) {
-                return null;
-            }
-            Object descriptor = ((Map<?, ?>) connections).get("streamConnectionTypeMediaDataControl");
+            Object descriptor = connectionDescriptor(connections, "streamConnectionTypeMediaDataControl");
             if (!(descriptor instanceof Map)) {
                 return null;
             }
@@ -1566,14 +1590,22 @@ public final class AirPlayServer {
                 return;
             }
             Object connectionsValue = stream.get("streamConnections");
-            if (!(connectionsValue instanceof Map)) {
+            if (!hasStreamConnections(connectionsValue)) {
                 return;
             }
-            @SuppressWarnings("unchecked")
-            Map<String, Object> connections = (Map<String, Object>) connectionsValue;
             Map<String, Object> mdc = new LinkedHashMap<>();
             mdc.put("streamConnectionKeyPort", (long) mediaDataControlReceiver.port());
-            connections.put("streamConnectionTypeMediaDataControl", mdc);
+            if (connectionsValue instanceof Map) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> connections = (Map<String, Object>) connectionsValue;
+                connections.put("streamConnectionTypeMediaDataControl", mdc);
+            } else {
+                @SuppressWarnings("unchecked")
+                List<Object> connections = (List<Object>) connectionsValue;
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("streamConnectionTypeMediaDataControl", mdc);
+                connections.add(entry);
+            }
         }
 
         private void stopMediaDataControl() {
@@ -1583,12 +1615,38 @@ public final class AirPlayServer {
             }
         }
 
-        private void addRtpStreamConnection(Map<String, Object> stream, int dataPort) {
-            Map<String, Object> connections = new LinkedHashMap<>();
+        private void addRtpStreamConnection(Map<String, Object> stream, int dataPort, boolean listForm) {
             Map<String, Object> rtp = new LinkedHashMap<>();
             rtp.put("streamConnectionKeyPort", (long) dataPort);
-            connections.put("streamConnectionTypeRTP", rtp);
-            stream.put("streamConnections", connections);
+            if (listForm) {
+                List<Object> connections = new ArrayList<>();
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("streamConnectionTypeRTP", rtp);
+                connections.add(entry);
+                stream.put("streamConnections", connections);
+            } else {
+                Map<String, Object> connections = new LinkedHashMap<>();
+                connections.put("streamConnectionTypeRTP", rtp);
+                stream.put("streamConnections", connections);
+            }
+        }
+
+        private boolean hasStreamConnections(Object connections) {
+            return connections instanceof Map || connections instanceof List;
+        }
+
+        private Object connectionDescriptor(Object connections, String type) {
+            if (connections instanceof Map) {
+                return ((Map<?, ?>) connections).get(type);
+            }
+            if (connections instanceof List) {
+                for (Object entry : (List<?>) connections) {
+                    if (entry instanceof Map && ((Map<?, ?>) entry).containsKey(type)) {
+                        return ((Map<?, ?>) entry).get(type);
+                    }
+                }
+            }
+            return null;
         }
 
         private long streamId(Object value) {
@@ -1767,6 +1825,8 @@ public final class AirPlayServer {
                 }
                 if (mirrorReceiver == null) {
                     mirrorStreamId = 0;
+                    mirrorUsesStreamConnections = false;
+                    mirrorStreamConnectionsList = false;
                 }
                 // The event channel belongs to the media session. Release it
                 // after the last stream so stale encrypted commands cannot leak
