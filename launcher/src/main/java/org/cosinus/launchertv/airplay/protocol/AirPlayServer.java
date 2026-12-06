@@ -193,6 +193,7 @@ public final class AirPlayServer {
         List<Connection> open;
         synchronized (this) {
             running = false;
+            hapPairings.clear();
             try {
                 if (serverSocket != null) serverSocket.close();
             } catch (IOException ignored) {

@@ -244,7 +244,6 @@ final class MediaRemoteDataStreamReceiver {
         byte[] messages = (byte[]) data;
         int offset = 0;
         ByteArrayOutputStream replies = new ByteArrayOutputStream();
-        boolean sawDeviceInfo = false;
         while (offset < messages.length) {
             Varint length;
             int nextOffset;
@@ -270,7 +269,6 @@ final class MediaRemoteDataStreamReceiver {
             }
             byte[] message = new byte[(int) length.value];
             System.arraycopy(messages, payloadOffset, message, 0, message.length);
-            sawDeviceInfo |= protocolType(message) == 15;
             byte[] messageReply = parseProtocolMessage(message);
             if (messageReply != null) {
                 writeVarint(replies, messageReply.length);
@@ -294,10 +292,7 @@ final class MediaRemoteDataStreamReceiver {
             offset = nextOffset;
         }
         if (replies.size() == 0) {
-            // The MRP DEVICE_INFO exchange is acknowledged with an empty
-            // binary-plist dictionary rather than a protobuf message.
-            return sawDeviceInfo
-                    ? BinaryPropertyList.write(new LinkedHashMap<String, Object>()) : null;
+            return null;
         }
         return wrapMessages(replies.toByteArray());
     }
