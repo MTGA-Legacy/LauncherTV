@@ -241,6 +241,7 @@ final class MediaRemoteDataStreamReceiver {
                 // Remote clients can enable their volume slider without waiting
                 // for a later unsolicited update.
                 appendMessage(replies, volumeAvailabilityMessage());
+                appendMessage(replies, volumeCapabilitiesDidChangeMessage());
                 appendMessage(replies, volumeDidChangeNotification(listener.currentVolume()));
             }
             offset = length.nextOffset + message.length;
@@ -701,6 +702,21 @@ final class MediaRemoteDataStreamReceiver {
         writeFixed32Field(volume, 1, Float.floatToIntBits(normalized));
         writeStringField(volume, 3, receiverIdentifier); // outputDeviceUID
         writeBytesField(result, 56, volume.toByteArray());
+        writeStringField(result, 85, receiverIdentifier);
+        return result.toByteArray();
+    }
+
+    /** Sends the endpoint-scoped capability update used by current Remote clients. */
+    private byte[] volumeCapabilitiesDidChangeMessage() {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 68); // VOLUME_CONTROL_CAPABILITIES_DID_CHANGE_MESSAGE
+        ByteArrayOutputStream capabilities = new ByteArrayOutputStream();
+        writeVarintField(capabilities, 1, 1); // volumeControlAvailable
+        writeVarintField(capabilities, 2, 3); // VolumeCapabilities.Both
+        ByteArrayOutputStream change = new ByteArrayOutputStream();
+        writeBytesField(change, 1, capabilities.toByteArray()); // capabilities
+        writeStringField(change, 4, receiverIdentifier); // outputDeviceUID
+        writeBytesField(result, 68, change.toByteArray());
         writeStringField(result, 85, receiverIdentifier);
         return result.toByteArray();
     }

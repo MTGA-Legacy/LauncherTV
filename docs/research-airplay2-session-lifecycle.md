@@ -14,7 +14,7 @@
 - 事件通道连接前先绑定当前 RTSP 对端地址；`updateInfo` 延迟到 `RECORD` 后发送，初始序号为 `0`，后续电视端命令从 `1` 开始。
 - 事件连接断线后可以再次连接到同一个 RTSP 会话；旧连接不会清理掉新连接的 socket 状态。
 - type 130 接收端按完整 32 字节头读取，允许一个加密帧中包含多个 protobuf 消息，并逐条确认；未知消息仍返回同步确认。
-- `DEVICE_INFO_MESSAGE` 返回带 `DeviceInfoMessage` 扩展的 MRP protobuf，包含稳定唯一标识、设备名、Apple TV 类别、协议版本和已实现能力；随后可处理键盘会话请求和 `GENERIC_MESSAGE` 心跳；`CLIENT_UPDATES_CONFIG_MESSAGE` 确认后会附带音量能力与当前音量通知；`GET_STATE_MESSAGE` 与 `PLAYBACK_QUEUE_REQUEST_MESSAGE` 返回当前播放状态、位置、标题、支持的控制命令和可用封面。
+- `DEVICE_INFO_MESSAGE` 返回带 `DeviceInfoMessage` 扩展的 MRP protobuf，包含稳定唯一标识、设备名、Apple TV 类别、协议版本和已实现能力；随后可处理键盘会话请求和 `GENERIC_MESSAGE` 心跳；`CLIENT_UPDATES_CONFIG_MESSAGE` 确认后会附带音量能力、端点能力变化和当前音量通知；`GET_STATE_MESSAGE` 与 `PLAYBACK_QUEUE_REQUEST_MESSAGE` 返回当前播放状态、位置、标题、支持的控制命令和可用封面。
 
 ## 来源
 
