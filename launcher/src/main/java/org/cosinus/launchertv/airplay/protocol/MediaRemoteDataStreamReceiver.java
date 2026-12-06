@@ -586,7 +586,7 @@ final class MediaRemoteDataStreamReceiver {
     private void parseSetState(byte[] data) {
         ProtoReader reader = new ProtoReader(data);
         byte[] nowPlaying = null;
-        byte[] artwork = null;
+        PlaybackQueueState queueState = null;
         int playbackState = -1;
         while (reader.hasNext()) {
             Field field = reader.next();
@@ -596,21 +596,25 @@ final class MediaRemoteDataStreamReceiver {
             if (field.number == 1 && field.wireType == 2) {
                 nowPlaying = field.bytes;
             } else if (field.number == 3 && field.wireType == 2) {
-                artwork = parsePlaybackQueueArtwork(field.bytes);
+                queueState = parsePlaybackQueue(field.bytes);
             } else if (field.number == 6 && field.wireType == 0) {
                 playbackState = (int) field.varint;
             }
         }
-        NowPlayingInfo updated = nowPlayingInfo;
+        NowPlayingInfo updated = queueState == null ? null : queueState.info;
         if (nowPlaying != null) {
             updated = parseNowPlayingInfo(nowPlaying);
         }
+        if (updated == null) {
+            updated = nowPlayingInfo;
+        }
+        byte[] artwork = queueState == null ? null : queueState.artwork;
         if (artwork != null && artwork.length > 0) {
             if (updated == null) {
                 updated = new NowPlayingInfo(null, null, null, 0.0, 0.0,
                         1.0f, null, null);
             }
-            updated = updated.withArtwork("image/jpeg", artwork);
+            updated = updated.withArtwork(queueState.artworkMimeType, artwork);
         }
         if (updated != null && updated != nowPlayingInfo) {
             nowPlayingInfo = updated;
@@ -631,8 +635,22 @@ final class MediaRemoteDataStreamReceiver {
         }
     }
 
-    /** Reads artworkData from PlaybackQueue.contentItems[0]. */
-    private byte[] parsePlaybackQueueArtwork(byte[] queue) {
+    private static final class PlaybackQueueState {
+        final NowPlayingInfo info;
+        final String artworkMimeType;
+        final byte[] artwork;
+
+        PlaybackQueueState(NowPlayingInfo info, String artworkMimeType, byte[] artwork) {
+            this.info = info;
+            this.artworkMimeType = artworkMimeType == null ? "image/jpeg" : artworkMimeType;
+            this.artwork = artwork;
+        }
+    }
+
+    /** Reads the first ContentItem and its metadata from PlaybackQueue. */
+    private PlaybackQueueState parsePlaybackQueue(byte[] queue) {
+        byte[] metadata = null;
+        byte[] artwork = null;
         ProtoReader queueReader = new ProtoReader(queue);
         while (queueReader.hasNext()) {
             Field queueField = queueReader.next();
@@ -646,11 +664,77 @@ final class MediaRemoteDataStreamReceiver {
             while (itemReader.hasNext()) {
                 Field itemField = itemReader.next();
                 if (itemField == null) {
-                    return null;
+                    return new PlaybackQueueState(null, null, null);
                 }
-                if (itemField.number == 3 && itemField.wireType == 2) {
-                    return itemField.bytes;
+                if (itemField.number == 2 && itemField.wireType == 2) {
+                    metadata = itemField.bytes;
+                } else if (itemField.number == 3 && itemField.wireType == 2) {
+                    artwork = itemField.bytes;
                 }
+            }
+            break;
+        }
+        NowPlayingInfo info = parseContentItemMetadata(metadata);
+        String mimeType = parseArtworkMimeType(metadata);
+        return new PlaybackQueueState(info, mimeType, artwork);
+    }
+
+    /** Reads the standard ContentItemMetadata fields used by modern MRP senders. */
+    private NowPlayingInfo parseContentItemMetadata(byte[] data) {
+        if (data == null) {
+            return null;
+        }
+        String title = null;
+        String artist = null;
+        String album = null;
+        double duration = 0.0;
+        double elapsed = 0.0;
+        float rate = 0.0f;
+        boolean found = false;
+        ProtoReader reader = new ProtoReader(data);
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null) {
+                return null;
+            }
+            if (field.number == 1 && field.wireType == 2) {
+                title = new String(field.bytes, UTF8);
+                found = true;
+            } else if (field.number == 6 && field.wireType == 2) {
+                album = new String(field.bytes, UTF8);
+                found = true;
+            } else if (field.number == 7 && field.wireType == 2) {
+                artist = new String(field.bytes, UTF8);
+                found = true;
+            } else if (field.number == 14 && field.wireType == 1) {
+                duration = Double.longBitsToDouble(field.fixed64);
+                found = true;
+            } else if (field.number == 35 && field.wireType == 1) {
+                elapsed = Double.longBitsToDouble(field.fixed64);
+                found = true;
+            } else if (field.number == 39 && field.wireType == 5) {
+                rate = Float.intBitsToFloat(field.fixed32);
+                found = true;
+            }
+        }
+        return found ? new NowPlayingInfo(title, artist, album, Math.max(0.0, duration),
+                Math.max(0.0, elapsed), rate,
+                nowPlayingInfo == null ? null : nowPlayingInfo.artworkMimeType,
+                nowPlayingInfo == null ? null : nowPlayingInfo.artwork) : null;
+    }
+
+    private String parseArtworkMimeType(byte[] metadata) {
+        if (metadata == null) {
+            return null;
+        }
+        ProtoReader reader = new ProtoReader(metadata);
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null) {
+                return null;
+            }
+            if (field.number == 31 && field.wireType == 2) {
+                return new String(field.bytes, UTF8);
             }
         }
         return null;
@@ -825,10 +909,33 @@ final class MediaRemoteDataStreamReceiver {
             writeDoubleField(info, 8, appleTimeNow());
             if (nowPlayingInfo.title != null) writeStringField(info, 9, nowPlayingInfo.title);
             writeBytesField(state, 1, info.toByteArray()); // nowPlayingInfo
+            ByteArrayOutputStream item = new ByteArrayOutputStream();
+            writeStringField(item, 1, receiverIdentifier);
+            ByteArrayOutputStream metadata = new ByteArrayOutputStream();
+            if (nowPlayingInfo.title != null) writeStringField(metadata, 1, nowPlayingInfo.title);
+            if (nowPlayingInfo.artist != null) writeStringField(metadata, 7, nowPlayingInfo.artist);
+            if (nowPlayingInfo.album != null) writeStringField(metadata, 6, nowPlayingInfo.album);
+            if (nowPlayingInfo.durationSeconds > 0.0) {
+                writeDoubleField(metadata, 14, nowPlayingInfo.durationSeconds);
+            }
+            writeDoubleField(metadata, 35, Math.max(0.0, nowPlayingInfo.elapsedSeconds));
+            writeFixed32Field(metadata, 39, Float.floatToIntBits(nowPlayingInfo.playbackRate));
+            writeVarintField(metadata, 4, 1); // isPlayable
+            writeVarintField(metadata, 27, nowPlayingInfo.playbackRate > 0.0f ? 1 : 0);
+            writeVarintField(metadata, 64, 1); // mediaType.audio
+            writeVarintField(metadata, 65, 1); // mediaSubType.music
+            writeDoubleField(metadata, 74, appleTimeNow()); // elapsedTimeTimestamp
             if (nowPlayingInfo.artwork != null && nowPlayingInfo.artwork.length > 0) {
-                ByteArrayOutputStream item = new ByteArrayOutputStream();
-                writeStringField(item, 1, receiverIdentifier);
+                writeVarintField(metadata, 19, 1); // artworkAvailable
+                if (nowPlayingInfo.artworkMimeType != null) {
+                    writeStringField(metadata, 31, nowPlayingInfo.artworkMimeType);
+                }
                 writeBytesField(item, 3, nowPlayingInfo.artwork);
+            }
+            if (metadata.size() > 0) {
+                writeBytesField(item, 2, metadata.toByteArray()); // ContentItemMetadata
+            }
+            if (item.size() > 0) {
                 ByteArrayOutputStream queue = new ByteArrayOutputStream();
                 writeVarintField(queue, 1, 0); // location
                 writeBytesField(queue, 2, item.toByteArray()); // contentItems[0]
