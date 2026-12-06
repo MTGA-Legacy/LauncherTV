@@ -16,7 +16,8 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 2 实验性 HAP Pair-Setup/Pair-Verify、HKDF 和 ChaCha20-Poly1305 控制通道；
 - AirPlay 2 HAP 镜像视频 ChaCha20-Poly1305（128 字节视频头作为 AAD、逐帧 nonce）和旧 AES-CTR 兼容路径；
 - AirPlay 2 `updateMRNowPlayingInfo` / `updateMRPlaybackState` 正在播放信息，以及 AirPlay 1 DMAP 标题、艺术家、专辑、封面和 `progress: start/curr/end` RTP 进度；元数据会进入后台服务状态通知；
-- AirPlay 2 type 130 MediaRemote 数据通道：SETUP 返回独立 `dataPort`，使用 `DataStream-Salt` 派生 HAP 帧密钥，解析长度前缀的 MRP protobuf，支持播放、暂停、停止、切换、跳转和音量命令；未知消息会确认后忽略；
+- AirPlay 2 type 130 MediaRemote 数据通道：SETUP 返回独立 `dataPort`，使用 `DataStream-Salt` 派生 HAP 帧密钥，解析长度前缀的 MRP protobuf，支持播放、暂停、停止、切换、绝对跳转、15/30 秒快进快退、带 `skipInterval` 的相对跳转和音量命令；未知消息会确认后忽略；
+- AirPlay 2 事件通道在完成 `updateInfo` 握手后，会发送可用的播放控制能力、播放状态和当前媒体信息；下一首/上一首命令会被确认并记录，但当前接收端没有可切换的本地播放队列。
 - Android `MediaCodec`、`AudioTrack` 硬件/系统解码。
 
 ## API 19 适配

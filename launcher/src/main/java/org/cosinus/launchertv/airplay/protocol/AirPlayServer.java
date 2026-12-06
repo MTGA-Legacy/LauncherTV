@@ -170,6 +170,7 @@ public final class AirPlayServer {
             synchronized (owner) {
                 sendEventInfo(out, owner);
             }
+            boolean eventStateSent = false;
             while (running && owner.ownsEventSocket(socket)) {
                 ControlMessage request = ControlMessage.read(in);
                 if (request == null) {
@@ -178,6 +179,10 @@ public final class AirPlayServer {
                 // The peer's reply to our unsolicited updateInfo request is a
                 // response line, not another event command.
                 if (request.method.startsWith("RTSP/") || request.method.startsWith("HTTP/")) {
+                    if (!eventStateSent) {
+                        owner.sendEventState();
+                        eventStateSent = true;
+                    }
                     continue;
                 }
                 ReceiverLog.i(TAG, "AirPlay event " + request.method + " " + request.path);
@@ -491,11 +496,18 @@ public final class AirPlayServer {
 
         /** Requests a fresh IDR frame after the display surface is recreated. */
         synchronized void sendEventCommand(String type) {
+            sendEventCommand(type, null);
+        }
+
+        synchronized void sendEventCommand(String type, Map<String, Object> params) {
             if (eventOutput == null || eventSocket == null || closed) {
                 return;
             }
             Map<String, Object> command = new LinkedHashMap<>();
             command.put("type", type);
+            if (params != null) {
+                command.put("params", params);
+            }
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("CSeq", Integer.toString(eventSequence++));
             headers.put("Content-Type", "application/x-apple-binary-plist");
@@ -505,6 +517,46 @@ public final class AirPlayServer {
             } catch (IOException error) {
                 ReceiverLog.w(TAG, "AirPlay event command failed: " + type, error);
                 closeEventSocket();
+            }
+        }
+
+        /** Sends the minimal MediaRemote capability and state snapshot after event setup. */
+        synchronized void sendEventState() {
+            List<Object> commands = new ArrayList<>();
+            int[] commandIds = new int[]{0, 1, 2, 3, 4, 5, 24};
+            for (int commandId : commandIds) {
+                Map<String, Object> command = new LinkedHashMap<>();
+                command.put("kCommandInfoCommandKey", (long) commandId);
+                command.put("kCommandInfoEnabledKey", Boolean.TRUE);
+                commands.add(BinaryPropertyList.write(command));
+            }
+            Map<String, Object> supported = new LinkedHashMap<>();
+            supported.put("mrSupportedCommandsFromSender", commands);
+            sendEventCommand("updateMRSupportedCommands", supported);
+
+            Map<String, Object> state = new LinkedHashMap<>();
+            NowPlayingInfo info = nowPlayingInfo;
+            state.put("mrPlaybackState", info == null ? 3L : info.playbackRate > 0.0f ? 1L : 2L);
+            sendEventCommand("updateMRPlaybackState", state);
+
+            if (info != null) {
+                Map<String, Object> values = new LinkedHashMap<>();
+                if (info.title != null) values.put("kMRMediaRemoteNowPlayingInfoTitle", info.title);
+                if (info.artist != null) values.put("kMRMediaRemoteNowPlayingInfoArtist", info.artist);
+                if (info.album != null) values.put("kMRMediaRemoteNowPlayingInfoAlbum", info.album);
+                if (info.durationSeconds > 0.0) {
+                    values.put("kMRMediaRemoteNowPlayingInfoDuration", info.durationSeconds);
+                }
+                values.put("kMRMediaRemoteNowPlayingInfoElapsedTime", Math.max(0.0, info.elapsedSeconds));
+                values.put("kMRMediaRemoteNowPlayingInfoPlaybackRate", (double) info.playbackRate);
+                if (info.artwork != null && info.artwork.length > 0) {
+                    values.put("kMRMediaRemoteNowPlayingInfoArtworkData", info.artwork);
+                }
+                Map<String, Object> nested = new LinkedHashMap<>();
+                nested.put("type", "npi-text");
+                nested.put("mergePolicy", "replace");
+                nested.put("params", values);
+                sendEventCommand("updateMRNowPlayingInfo", nested);
             }
         }
 
@@ -1085,6 +1137,14 @@ public final class AirPlayServer {
                     } else {
                         listener.onVideoUrlRate(0.0f);
                     }
+                } else if ("plps".equals(value)) {
+                    if (nativeAudio) {
+                        listener.onAudioRate(nowPlayingInfo != null
+                                && nowPlayingInfo.playbackRate > 0.0f ? 0.0f : 1.0f);
+                    } else {
+                        listener.onVideoUrlRate(nowPlayingInfo != null
+                                && nowPlayingInfo.playbackRate > 0.0f ? 0.0f : 1.0f);
+                    }
                 } else if ("spos".equals(value)) {
                     Object params = command.get("params");
                     if (params instanceof Map) {
@@ -1098,6 +1158,20 @@ public final class AirPlayServer {
                             }
                         }
                     }
+                } else if ("skpf".equals(value) || "skpb".equals(value)) {
+                    Object params = command.get("params");
+                    Object interval = params instanceof Map
+                            ? ((Map<?, ?>) params).get("kMRMediaRemoteOptionSkipInterval") : null;
+                    if (interval instanceof Number) {
+                        double delta = Math.max(0.0, ((Number) interval).doubleValue());
+                        if ("skpb".equals(value)) delta = -delta;
+                        handleRelativeSeek(delta, nativeAudio);
+                    }
+                } else if ("nitm".equals(value) || "pitm".equals(value)) {
+                    // Track queues belong to the sender. There is no local queue for
+                    // AirPlay URL/native audio sessions, but accepting the command keeps
+                    // the Apple remote channel synchronized instead of dropping it.
+                    ReceiverLog.i(TAG, "AirPlay track command " + value + " has no local queue");
                 } else if ("stop".equals(value)) {
                     stopStreams();
                     listener.onVideoUrlStopped();
@@ -1109,7 +1183,8 @@ public final class AirPlayServer {
         }
 
         /** Applies commands received over the AirPlay 2 type 130 MRP channel. */
-        private void handleMediaRemoteCommand(int command, Double positionSeconds, Float volume) {
+        private void handleMediaRemoteCommand(int command, Double positionSeconds,
+                Double skipIntervalSeconds, Float volume) {
             try {
                 if (volume != null) {
                     float normalized = Math.max(0.0f, Math.min(1.0f, volume.floatValue()));
@@ -1149,13 +1224,30 @@ public final class AirPlayServer {
                         }
                         break;
                     case 13: // Rewind15Seconds
+                    case 14: // FastForward15Seconds
                     case 15: // Rewind30Seconds
-                    case 18: // SkipForward (when options carry a position)
-                    case 19: // SkipBackward (when options carry a position)
-                        if (positionSeconds != null) {
-                            if (nativeAudio) listener.onAudioSeek(Math.max(0.0, positionSeconds));
-                            else listener.onVideoUrlScrub(Math.max(0.0, positionSeconds));
+                    case 16: // FastForward30Seconds
+                    case 18: // SkipForward
+                    case 19: // SkipBackward
+                        double delta;
+                        if (command == 13 || command == 15 || command == 14 || command == 16) {
+                            delta = command == 13 ? -15.0 : command == 15 ? -30.0
+                                    : command == 14 ? 15.0 : 30.0;
+                        } else {
+                            delta = skipIntervalSeconds == null ? 0.0 : skipIntervalSeconds;
+                            if (command == 19) delta = -delta;
                         }
+                        if (positionSeconds != null) {
+                            seekPlayback(Math.max(0.0, positionSeconds), nativeAudio);
+                        } else if (delta != 0.0) {
+                            handleRelativeSeek(delta, nativeAudio);
+                        }
+                        break;
+                    case 5: // NextTrack
+                    case 6: // PreviousTrack
+                        // The sender owns the playback queue. A receiver without a local
+                        // queue acknowledges the command and leaves the current stream intact.
+                        ReceiverLog.i(TAG, "AirPlay track command " + command + " has no local queue");
                         break;
                     default:
                         ReceiverLog.d(TAG, "Ignoring unsupported MediaRemote command " + command);
@@ -1164,6 +1256,24 @@ public final class AirPlayServer {
             } catch (RuntimeException error) {
                 ReceiverLog.w(TAG, "Invalid AirPlay MediaRemote data command", error);
             }
+        }
+
+        private void seekPlayback(double seconds, boolean nativeAudio) {
+            if (nativeAudio) {
+                listener.onAudioSeek(seconds);
+            } else {
+                listener.onVideoUrlScrub(seconds);
+            }
+        }
+
+        private void handleRelativeSeek(double deltaSeconds, boolean nativeAudio) {
+            double current = nowPlayingInfo == null ? 0.0 : nowPlayingInfo.elapsedSeconds;
+            double duration = nowPlayingInfo == null ? 0.0 : nowPlayingInfo.durationSeconds;
+            double target = Math.max(0.0, current + deltaSeconds);
+            if (duration > 0.0) {
+                target = Math.min(duration, target);
+            }
+            seekPlayback(target, nativeAudio);
         }
 
         private synchronized boolean hasNativeAudioStream() {
@@ -1407,8 +1517,10 @@ public final class AirPlayServer {
                             mediaRemoteDataStreamReceiver = new MediaRemoteDataStreamReceiver(secret, seed,
                                     socket.getInetAddress(), new MediaRemoteDataStreamReceiver.Listener() {
                                         @Override
-                                        public void onCommand(int command, Double positionSeconds, Float volume) {
-                                            handleMediaRemoteCommand(command, positionSeconds, volume);
+                                        public void onCommand(int command, Double positionSeconds,
+                                                Double skipIntervalSeconds, Float volume) {
+                                            handleMediaRemoteCommand(command, positionSeconds,
+                                                    skipIntervalSeconds, volume);
                                         }
 
                                         @Override

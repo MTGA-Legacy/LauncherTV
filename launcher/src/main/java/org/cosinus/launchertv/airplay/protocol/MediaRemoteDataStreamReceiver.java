@@ -29,7 +29,7 @@ import java.util.LinkedHashMap;
 final class MediaRemoteDataStreamReceiver {
 
     interface Listener {
-        void onCommand(int command, Double positionSeconds, Float volume);
+        void onCommand(int command, Double positionSeconds, Double skipIntervalSeconds, Float volume);
 
         float currentVolume();
     }
@@ -265,6 +265,7 @@ final class MediaRemoteDataStreamReceiver {
         ProtoReader reader = new ProtoReader(data);
         int command = 0;
         Double position = null;
+        Double skipInterval = null;
         while (reader.hasNext()) {
             Field field = reader.next();
             if (field == null) {
@@ -273,26 +274,32 @@ final class MediaRemoteDataStreamReceiver {
             if (field.number == 1 && field.wireType == 0) {
                 command = (int) field.varint;
             } else if (field.number == 2 && field.wireType == 2) {
-                position = playbackPosition(field.bytes);
+                CommandOptions options = commandOptions(field.bytes);
+                position = options.positionSeconds;
+                skipInterval = options.skipIntervalSeconds;
             }
         }
         if (command != 0) {
-            listener.onCommand(command, position, null);
+            listener.onCommand(command, position, skipInterval, null);
         }
     }
 
-    private Double playbackPosition(byte[] options) {
+    private CommandOptions commandOptions(byte[] options) {
         ProtoReader reader = new ProtoReader(options);
+        Double position = null;
+        Double skipInterval = null;
         while (reader.hasNext()) {
             Field field = reader.next();
             if (field == null) {
-                return null;
+                return new CommandOptions(position, skipInterval);
             }
             if (field.number == 9 && field.wireType == 1) {
-                return Double.longBitsToDouble(field.fixed64);
+                position = Double.longBitsToDouble(field.fixed64);
+            } else if (field.number == 5 && field.wireType == 5) {
+                skipInterval = (double) Float.intBitsToFloat(field.fixed32);
             }
         }
-        return null;
+        return new CommandOptions(position, skipInterval);
     }
 
     private void parseSetVolume(byte[] data) {
@@ -303,7 +310,7 @@ final class MediaRemoteDataStreamReceiver {
                 return;
             }
             if (field.number == 1 && field.wireType == 5) {
-                listener.onCommand(0, null, Float.intBitsToFloat(field.fixed32));
+                listener.onCommand(0, null, null, Float.intBitsToFloat(field.fixed32));
                 return;
             }
         }
@@ -320,9 +327,9 @@ final class MediaRemoteDataStreamReceiver {
                 // PlaybackState: Playing=1, Paused=2, Stopped=3.
                 int state = (int) field.varint;
                 if (state == 1) {
-                    listener.onCommand(1, null, null);
+                    listener.onCommand(1, null, null, null);
                 } else if (state == 2 || state == 3) {
-                    listener.onCommand(2, null, null);
+                    listener.onCommand(2, null, null, null);
                 }
             }
         }
@@ -454,6 +461,16 @@ final class MediaRemoteDataStreamReceiver {
         Varint(long value, int nextOffset) {
             this.value = value;
             this.nextOffset = nextOffset;
+        }
+    }
+
+    private static final class CommandOptions {
+        final Double positionSeconds;
+        final Double skipIntervalSeconds;
+
+        CommandOptions(Double positionSeconds, Double skipIntervalSeconds) {
+            this.positionSeconds = positionSeconds;
+            this.skipIntervalSeconds = skipIntervalSeconds;
         }
     }
 
