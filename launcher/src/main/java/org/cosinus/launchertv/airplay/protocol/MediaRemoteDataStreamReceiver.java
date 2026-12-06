@@ -249,9 +249,12 @@ final class MediaRemoteDataStreamReceiver {
             int nextOffset;
             int payloadOffset;
             // ConfigureConnectionMessage is sent unframed by some Apple
-            // clients. A ProtocolMessage always starts with field 1/type
-            // (0x08), while a valid length prefix cannot be that short.
-            if ((messages[offset] & 0xFF) == 0x08) {
+            // clients. It is type 120 (0x08, 0x78), while a length prefix of
+            // 8 would point at a following protobuf whose first byte is also
+            // 0x08. Restrict the compatibility path to the known type bytes.
+            if ((messages[offset] & 0xFF) == 0x08
+                    && offset + 1 < messages.length
+                    && (messages[offset + 1] & 0xFF) == 0x78) {
                 length = new Varint(messages.length - offset, messages.length);
                 nextOffset = messages.length;
                 payloadOffset = offset;
