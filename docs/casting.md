@@ -33,6 +33,8 @@ SSDP 会响应 `ssdp:all`、`upnp:rootdevice`、`MediaRenderer:1`，以及常见
 旧的 `/events` 路径仍兼容为 AVTransport 事件。订阅成功后会向控制端的 `CALLBACK` 地址发送
 `NOTIFY`，同步 `TransportState`、当前 URI、播放位置、时长和音量；播放期间每 5 秒同步一次位置，
 订阅超时会自动清理，回调连接失败也会立即移除失效订阅。
+新订阅要求 `NT: upnp:event`，续订只接受 `SID` 和 `TIMEOUT`；首次
+`ConnectionManager` 事件会带上协议能力和当前连接 ID，便于严格校验 GENA 的投屏客户端完成初始化。
 
 ### DIAL 应用发现
 

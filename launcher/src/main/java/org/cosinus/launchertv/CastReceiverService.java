@@ -887,12 +887,19 @@ public class CastReceiverService extends Service {
 				: path.indexOf("ConnectionManager") >= 0 ? "ConnectionManager" : "AVTransport";
 		String sid = headers.get("sid");
 		String callback = headers.get("callback");
+		String notificationType = headers.get("nt");
 		String timeout = headers.get("timeout");
 		long expiration = System.currentTimeMillis() + parseTimeout(timeout);
 		EventSubscription subscription = null;
 		boolean newSubscription = false;
 		synchronized (stateLock) {
 			if (sid != null && sid.length() > 0) {
+				// UPnP renewal uses SID and TIMEOUT only. CALLBACK/NT together
+				// with SID is an invalid mixed request.
+				if ((callback != null && callback.length() > 0)
+						|| (notificationType != null && notificationType.length() > 0)) {
+					return HttpResponse.error(400, "Bad Request");
+				}
 				for (EventSubscription item : eventSubscriptions) {
 					if (sid.equals(item.sid)) {
 						subscription = item;
@@ -904,7 +911,9 @@ public class CastReceiverService extends Service {
 				}
 				subscription.expiresAt = expiration;
 			} else {
-				if (callback == null || callback.length() == 0) {
+				if (callback == null || callback.length() == 0
+						|| notificationType == null
+						|| !"upnp:event".equalsIgnoreCase(notificationType)) {
 					return HttpResponse.error(400, "Bad Request");
 				}
 				subscription = EventSubscription.create(callback, expiration, service);
@@ -921,9 +930,11 @@ public class CastReceiverService extends Service {
 				}
 			}, "mtga-gena-initial").start();
 		}
+		long timeoutSeconds = Math.max(1L,
+				(subscription.expiresAt - System.currentTimeMillis()) / 1000L);
 		return HttpResponse.empty(200, "OK")
 				.header("SID", subscription.sid)
-				.header("TIMEOUT", "Second-" + ((subscription.expiresAt - System.currentTimeMillis()) / 1000));
+				.header("TIMEOUT", "Second-" + timeoutSeconds);
 	}
 
 	private HttpResponse handleUnsubscribe(Map<String, String> headers) {
@@ -1023,7 +1034,12 @@ public class CastReceiverService extends Service {
 			body += "<LastChange xmlns=\"urn:schemas-upnp-org:metadata-1-0/AVT/\">"
 					+ escapeXml(event) + "</LastChange></e:property></e:propertyset>";
 		} else {
-			body += "</e:property></e:propertyset>";
+			String source = "";
+			String sink = "http-get:*:video/*:*\\nhttp-get:*:audio/*:*";
+			body += "<SourceProtocolInfo>" + escapeXml(source) + "</SourceProtocolInfo>"
+					+ "<SinkProtocolInfo>" + escapeXml(sink) + "</SinkProtocolInfo>"
+					+ "<CurrentConnectionIDs>0</CurrentConnectionIDs>"
+					+ "</e:property></e:propertyset>";
 		}
 		Socket socket = new Socket();
 		try {
@@ -1564,12 +1580,14 @@ public class CastReceiverService extends Service {
 		}
 
 		private static EventSubscription create(String callback, long expiresAt, String service) {
-			String value = callback.trim();
-			if (value.startsWith("<") && value.endsWith(">")) {
-				value = value.substring(1, value.length() - 1);
-			}
+			Matcher matcher = Pattern.compile("<(https?://[^>]+)>", Pattern.CASE_INSENSITIVE)
+					.matcher(callback == null ? "" : callback);
+			String value = matcher.find() ? matcher.group(1) : callback.trim();
 			try {
 				java.net.URL url = new java.net.URL(value);
+				if (!"http".equalsIgnoreCase(url.getProtocol())) {
+					throw new IllegalArgumentException("Unsupported GENA callback scheme");
+				}
 				int port = url.getPort() > 0 ? url.getPort() : 80;
 				String path = url.getFile();
 				if (path == null || path.length() == 0) {
