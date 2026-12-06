@@ -329,12 +329,12 @@ final class MediaRemoteDataStreamReceiver {
     }
 
     private byte[] sendCommandResult() {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        writeVarintField(body, 1, 0); // SendError.NoError
+        writeVarintField(body, 2, 0); // HandlerReturnStatus.Success
         ByteArrayOutputStream result = new ByteArrayOutputStream();
         writeVarintField(result, 1, 2); // SEND_COMMAND_RESULT_MESSAGE
-        ByteArrayOutputStream status = new ByteArrayOutputStream();
-        writeVarintField(status, 1, 0); // SendError.NoError
-        writeVarintField(status, 2, 0); // HandlerReturnStatus.Success
-        writeBytesField(result, 7, status.toByteArray());
+        writeBytesField(result, 7, body.toByteArray());
         return result.toByteArray();
     }
 
