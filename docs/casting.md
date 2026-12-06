@@ -44,7 +44,9 @@ DLNA AVTransport 还提供媒体信息、设备能力、传输设置和当前可
 `SetVolume` 会同步到当前 `MediaPlayer` 的左右声道音量。
 
 AirPlay URL 视频使用同一个 `CastPlaybackActivity` 播放器，支持 `POST /play` 的
-`Content-Location` 和 `Start-Position`，并处理 `/rate`、`/scrub`、`/stop` 控制。
+`Content-Location` 和 `Start-Position`；请求中的 `User-Agent`、`Referer`、`Cookie`、
+`Authorization`、`Accept`、`Accept-Language`、`Origin` 和 `Range` 会随媒体 URL 传给
+API19 `MediaPlayer`，并处理 `/rate`、`/scrub`、`/stop` 控制。
 
 AirPlay 2 原生音频会读取 `streams[].shk`，按 RTP 时间戳和 SSRC 作为 AAD，解密负载后的
 ChaCha20-Poly1305 音频包；`type=103` buffered 音频通过 TCP 长度帧接收，并在发送端关闭后

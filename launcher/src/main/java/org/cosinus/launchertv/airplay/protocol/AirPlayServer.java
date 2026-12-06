@@ -715,6 +715,7 @@ public final class AirPlayServer {
             String url = null;
             double startPosition = 0.0;
             boolean relativePosition = true;
+            Map<String, String> mediaHeaders = new LinkedHashMap<>();
             String contentType = request.header("Content-Type");
             if (contentType != null && contentType.contains("apple-binary-plist") && request.body.length > 0) {
                 Map<String, Object> body = BinaryPropertyList.parseDictionary(request.body);
@@ -730,6 +731,7 @@ public final class AirPlayServer {
                 if (position instanceof Number) {
                     startPosition = ((Number) position).doubleValue();
                 }
+                addAirPlayHeaders(mediaHeaders, body);
             } else {
                 String text = new String(request.body, ASCII);
                 url = parameterValue(text, "Content-Location");
@@ -745,11 +747,94 @@ public final class AirPlayServer {
                 } catch (NumberFormatException ignored) {
                     startPosition = 0.0;
                 }
+                addAirPlayHeaderLines(mediaHeaders, text);
             }
+            addAirPlayHeader(mediaHeaders, "User-Agent", request.header("user-agent"));
+            addAirPlayHeader(mediaHeaders, "Referer", request.header("referer"));
+            addAirPlayHeader(mediaHeaders, "Cookie", request.header("cookie"));
+            addAirPlayHeader(mediaHeaders, "Authorization", request.header("authorization"));
             if (url != null && url.length() > 0) {
-                listener.onVideoUrl(url, Math.max(0.0, startPosition), relativePosition);
+                listener.onVideoUrl(url, Math.max(0.0, startPosition), relativePosition, mediaHeaders);
             } else {
                 ReceiverLog.w(TAG, "AirPlay /play did not contain Content-Location");
+            }
+        }
+
+        private void addAirPlayHeaders(Map<String, String> headers, Map<String, Object> body) {
+            if (body == null) {
+                return;
+            }
+            addAirPlayHeader(headers, "User-Agent", body.get("User-Agent"));
+            addAirPlayHeader(headers, "User-Agent", body.get("user-agent"));
+            addAirPlayHeader(headers, "Referer", body.get("Referer"));
+            addAirPlayHeader(headers, "Referer", body.get("referrer"));
+            addAirPlayHeader(headers, "Cookie", body.get("Cookie"));
+            addAirPlayHeader(headers, "Authorization", body.get("Authorization"));
+            addAirPlayHeader(headers, "Accept", body.get("Accept"));
+            addAirPlayHeader(headers, "Accept-Language", body.get("Accept-Language"));
+            Object nested = body.get("headers");
+            if (nested instanceof Map) {
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) nested).entrySet()) {
+                    addAirPlayHeader(headers, canonicalAirPlayHeader(entry.getKey()), entry.getValue());
+                }
+            } else if (nested != null) {
+                addAirPlayHeaderLines(headers, String.valueOf(nested));
+            }
+        }
+
+        private void addAirPlayHeaderLines(Map<String, String> headers, String text) {
+            if (text == null) {
+                return;
+            }
+            String[] lines = text.split("[\\r\\n;]+");
+            for (String line : lines) {
+                int colon = line.indexOf(':');
+                int equals = line.indexOf('=');
+                int separator = colon > 0 ? colon : equals;
+                if (separator <= 0) {
+                    continue;
+                }
+                addAirPlayHeader(headers, canonicalAirPlayHeader(line.substring(0, separator)),
+                        line.substring(separator + 1).trim());
+            }
+        }
+
+        private String canonicalAirPlayHeader(Object rawName) {
+            if (rawName == null) {
+                return null;
+            }
+            String name = String.valueOf(rawName).trim().toLowerCase(Locale.US).replace('_', '-');
+            if ("user-agent".equals(name) || "useragent".equals(name) || "ua".equals(name)) {
+                return "User-Agent";
+            }
+            if ("referer".equals(name) || "referrer".equals(name)) {
+                return "Referer";
+            }
+            if ("cookie".equals(name)) {
+                return "Cookie";
+            }
+            if ("authorization".equals(name)) {
+                return "Authorization";
+            }
+            if ("accept".equals(name)) {
+                return "Accept";
+            }
+            if ("accept-language".equals(name)) {
+                return "Accept-Language";
+            }
+            if ("origin".equals(name)) {
+                return "Origin";
+            }
+            if ("range".equals(name)) {
+                return "Range";
+            }
+            return null;
+        }
+
+        private void addAirPlayHeader(Map<String, String> headers, String name, Object value) {
+            if (name != null && value != null && String.valueOf(value).trim().length() > 0
+                    && !headers.containsKey(name)) {
+                headers.put(name, String.valueOf(value).trim());
             }
         }
 

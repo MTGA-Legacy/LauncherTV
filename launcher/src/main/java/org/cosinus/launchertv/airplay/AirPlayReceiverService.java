@@ -26,6 +26,8 @@ import android.view.WindowManager;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 
 import org.cosinus.launchertv.airplay.protocol.AirPlayServer;
 import org.cosinus.launchertv.airplay.protocol.MulticastDnsResponder;
@@ -640,11 +642,17 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
     }
 
     @Override
-    public void onVideoUrl(String url, double startPosition, boolean relativePosition) {
+    public void onVideoUrl(String url, double startPosition, boolean relativePosition,
+            Map<String, String> headers) {
         videoUrlPlaying = true;
         updateActivityStatus();
+        HashMap<String, String> requestedHeaders = new HashMap<String, String>();
+        if (headers != null) {
+            requestedHeaders.putAll(headers);
+        }
         Intent intent = new Intent(this, org.cosinus.launchertv.CastPlaybackActivity.class)
                 .putExtra(CastReceiverService.EXTRA_URL, url)
+                .putExtra(CastReceiverService.EXTRA_HEADERS, requestedHeaders)
                 .putExtra(EXTRA_AIRPLAY_MODE, true)
                 .putExtra(EXTRA_START_POSITION, startPosition)
                 .putExtra(EXTRA_START_POSITION_RELATIVE, relativePosition)

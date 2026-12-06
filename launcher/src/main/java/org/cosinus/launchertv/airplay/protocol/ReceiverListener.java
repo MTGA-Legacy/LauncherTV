@@ -1,5 +1,7 @@
 package org.cosinus.launchertv.airplay.protocol;
 
+import java.util.Map;
+
 /** Callbacks from the protocol layer to the media and user interface layer. Called on network threads. */
 public interface ReceiverListener {
 
@@ -63,7 +65,8 @@ public interface ReceiverListener {
     void onPhotoStopped();
 
     /** A URL based AirPlay video request (POST /play). */
-    void onVideoUrl(String url, double startPosition, boolean relativePosition);
+    void onVideoUrl(String url, double startPosition, boolean relativePosition,
+                    Map<String, String> headers);
 
     /** Stops URL based AirPlay video playback (POST /stop). */
     void onVideoUrlStopped();
