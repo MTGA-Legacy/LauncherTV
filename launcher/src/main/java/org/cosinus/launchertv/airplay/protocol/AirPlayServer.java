@@ -1810,7 +1810,7 @@ public final class AirPlayServer {
                         + body.get("timingProtocol") + ", pairing " + (pairingSecret != null));
 
                 int clientTimingPort = (int) longValue(body.get("timingPort"));
-                if (!ptpSession) {
+                if (!ptpSession && clientTimingPort > 0) {
                     synchronized (this) {
                         timingClient = new TimingClient(socket.getInetAddress(), clientTimingPort);
                         timingClient.start();
