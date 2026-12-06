@@ -16,6 +16,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.Charset;
 import java.util.Map;
 import java.util.LinkedHashMap;
+import java.util.UUID;
 
 /**
  * AirPlay 2 type 130 MediaRemote data channel.
@@ -53,6 +54,8 @@ final class MediaRemoteDataStreamReceiver {
     private volatile Socket socket;
     private volatile boolean running;
     private NowPlayingInfo nowPlayingInfo;
+    /** Last connection state reported by the sender (MRP Playing/Paused/Stopped). */
+    private int playbackState = 2;
 
     MediaRemoteDataStreamReceiver(byte[] sharedSecret, long seed, InetAddress expectedPeer,
             Listener listener) throws IOException {
@@ -231,6 +234,7 @@ final class MediaRemoteDataStreamReceiver {
     private byte[] parseProtocolMessage(byte[] message) {
         ProtoReader reader = new ProtoReader(message);
         int type = -1;
+        String identifier = null;
         byte[] sendCommand = null;
         byte[] getVolume = null;
         byte[] setVolume = null;
@@ -243,6 +247,8 @@ final class MediaRemoteDataStreamReceiver {
             }
             if (field.number == 1 && field.wireType == 0) {
                 type = (int) field.varint;
+            } else if (field.number == 2 && field.wireType == 2) {
+                identifier = new String(field.bytes, UTF8);
             } else if (field.number == 6 && field.wireType == 2) {
                 sendCommand = field.bytes;
             } else if (field.number == 55 && field.wireType == 2) {
@@ -265,6 +271,25 @@ final class MediaRemoteDataStreamReceiver {
             return volumeResult(listener.currentVolume());
         } else if (type == 4 && setState != null) {
             parseSetState(setState);
+        } else if (type == 3) {
+            // GET_STATE is used by newer senders after the type-130 channel is
+            // connected.  Returning the current SetStateMessage keeps the
+            // sender's control surface synchronized with the receiver.
+            return stateResult(identifier);
+        } else if (type == 15) {
+            // DEVICE_INFO is the first MRP handshake message.  The wire
+            // acknowledgement is an empty reply frame; the existing framing
+            // code emits that when no protobuf reply is returned.
+            ReceiverLog.i(TAG, "MediaRemote DEVICE_INFO received");
+        } else if (type == 16) {
+            // CLIENT_UPDATES_CONFIG is a request/response message.  We do not
+            // need to subscribe to remote-player updates, but must acknowledge
+            // the identifier when the sender supplies one.
+            return emptyResult(identifier);
+        } else if (type == 38) {
+            // SET_CONNECTION_STATE is normally sent without a response.  A
+            // few clients include an identifier and wait for an acknowledgement.
+            return identifier == null ? null : emptyResult(identifier);
         } else if (type == 5 && setArtwork != null) {
             parseSetArtwork(setArtwork);
         }
@@ -352,10 +377,13 @@ final class MediaRemoteDataStreamReceiver {
         // senders may use the broader MediaRemote values 3=stopped, 4=interrupted,
         // and 5=seeking; the latter two are safe pause states for this receiver.
         if (playbackState == 1) {
+            this.playbackState = 1;
             listener.onCommand(1, null, null, null);
         } else if (playbackState == 2 || playbackState == 4 || playbackState == 5) {
+            this.playbackState = 2;
             listener.onCommand(2, null, null, null);
         } else if (playbackState == 3) {
+            this.playbackState = 3;
             listener.onCommand(4, null, null, null);
         }
     }
@@ -433,6 +461,53 @@ final class MediaRemoteDataStreamReceiver {
         return result.toByteArray();
     }
 
+    /** Minimal successful response used for identifier-bearing handshake requests. */
+    private byte[] emptyResult(String identifier) {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 0); // UNKNOWN_MESSAGE / empty acknowledgement
+        if (identifier != null && identifier.length() > 0) {
+            writeStringField(result, 2, identifier);
+        }
+        writeStringField(result, 85, UUID.randomUUID().toString().toUpperCase());
+        return result.toByteArray();
+    }
+
+    /** Encodes the current state as a MRP SET_STATE_MESSAGE response. */
+    private byte[] stateResult(String identifier) {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 4); // SET_STATE_MESSAGE
+        ByteArrayOutputStream state = new ByteArrayOutputStream();
+        if (nowPlayingInfo != null) {
+            ByteArrayOutputStream info = new ByteArrayOutputStream();
+            if (nowPlayingInfo.album != null) writeStringField(info, 1, nowPlayingInfo.album);
+            if (nowPlayingInfo.artist != null) writeStringField(info, 2, nowPlayingInfo.artist);
+            if (nowPlayingInfo.durationSeconds > 0.0) {
+                writeDoubleField(info, 3, nowPlayingInfo.durationSeconds);
+            }
+            writeDoubleField(info, 4, Math.max(0.0, nowPlayingInfo.elapsedSeconds));
+            writeFixed32Field(info, 5, Float.floatToIntBits(nowPlayingInfo.playbackRate));
+            writeDoubleField(info, 8, appleTimeNow());
+            if (nowPlayingInfo.title != null) writeStringField(info, 9, nowPlayingInfo.title);
+            writeBytesField(state, 1, info.toByteArray()); // nowPlayingInfo
+        }
+        int stateValue = playbackState;
+        if (nowPlayingInfo != null && stateValue != 3) {
+            stateValue = nowPlayingInfo.playbackRate > 0.0f ? 1 : 2;
+        }
+        writeVarintField(state, 6, stateValue);
+        writeDoubleField(state, 11, appleTimeNow());
+        writeBytesField(result, 9, state.toByteArray()); // SetStateMessage extension
+        if (identifier != null && identifier.length() > 0) {
+            writeStringField(result, 2, identifier);
+        }
+        writeStringField(result, 85, UUID.randomUUID().toString().toUpperCase());
+        return result.toByteArray();
+    }
+
+    private static double appleTimeNow() {
+        return System.currentTimeMillis() / 1000.0 - 978307200.0;
+    }
+
     private byte[] volumeResult(float currentVolume) {
         ByteArrayOutputStream result = new ByteArrayOutputStream();
         writeVarintField(result, 1, 50); // GET_VOLUME_RESULT_MESSAGE
@@ -490,6 +565,19 @@ final class MediaRemoteDataStreamReceiver {
         writeVarint(out, ((long) field << 3) | 2L);
         writeVarint(out, value.length);
         out.write(value, 0, value.length);
+    }
+
+    private static void writeStringField(ByteArrayOutputStream out, int field, String value) {
+        byte[] bytes = value.getBytes(UTF8);
+        writeBytesField(out, field, bytes);
+    }
+
+    private static void writeDoubleField(ByteArrayOutputStream out, int field, double value) {
+        writeVarint(out, ((long) field << 3) | 1L);
+        long bits = Double.doubleToLongBits(value);
+        for (int i = 0; i < 8; i++) {
+            out.write((int) (bits >>> (i * 8)) & 0xff);
+        }
     }
 
     private static void writeFixed32Field(ByteArrayOutputStream out, int field, int value) {
