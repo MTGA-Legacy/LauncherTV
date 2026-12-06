@@ -5,7 +5,7 @@
 ## 结论
 
 1. AirPlay 2 的事件 TCP 连接通常在 `SETUP` 后建立，但接收端的第一条 `POST /command` `updateInfo` 应在 `RECORD` 之后发送，初始 `CSeq` 为 `0`。事件请求的响应必须带 `CSeq` 和成功状态，否则发送端会在约 30 秒内关闭会话。
-2. type 130 MediaRemote 是独立的数据连接，数据帧是 32 字节大端头；请求的 `sync` 帧必须用 `rply` 帧回同一个序号。负载是二进制 plist，`params.data` 内再放一个或多个 varint 长度前缀 protobuf 消息。
+2. type 130 MediaRemote 是独立的数据连接，数据帧是 32 字节大端头；请求的 `sync` 帧必须先用只含头部的 `rply` 帧回同一个序号，业务 protobuf 响应另发 `sync/comm` 帧。负载是二进制 plist，`params.data` 内再放一个或多个 varint 长度前缀 protobuf 消息；公开客户端还可能发送不带 varint 的 `ConfigureConnectionMessage`。
 3. 事件通道和 type 130 数据通道使用不同的 HKDF salt/info。事件通道使用 `Events-Salt`、`Events-Write-Encryption-Key` 和 `Events-Read-Encryption-Key`；type 130 使用带无符号十进制 seed 的 `DataStream-SaltX` 及对应输入输出 info。
 4. 反向遥控使用事件通道上的 plist `sendMediaRemoteCommand`，字段是 `modernMediaRemoteCommand`。它不能写进 type 130 protobuf 数据通道。
 

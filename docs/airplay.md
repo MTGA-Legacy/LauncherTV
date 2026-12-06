@@ -17,7 +17,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 2 实验性 HAP Pair-Setup/Pair-Verify、HKDF 和 ChaCha20-Poly1305 控制通道；
 - AirPlay 2 HAP 镜像视频 ChaCha20-Poly1305（128 字节视频头作为 AAD、逐帧 nonce）和旧 AES-CTR 兼容路径；
 - AirPlay 2 `updateMRNowPlayingInfo` / `updateMRPlaybackState` / `updateMRNowPlayingClient` 正在播放信息，以及 AirPlay 1 DMAP 标题、艺术家、专辑、封面和 `progress: start/curr/end` RTP 进度；元数据进入后台服务状态通知，发送端应用标识保存到当前 RTSP 连接并记录日志；`mrNowPlayingClient` 的 protobuf 字段会被解析并保存，未知字段会跳过；
-- AirPlay 2 type 130 MediaRemote 数据通道：SETUP 返回独立 `dataPort`，使用 `DataStream-Salt` 派生 HAP 帧密钥，解析长度前缀的 MRP protobuf；`DEVICE_INFO_MESSAGE` 返回包含稳定标识、设备名、Apple TV 类别和能力字段的 `DeviceInfoMessage`；支持播放、暂停、停止、切换、绝对跳转、15/30 秒快进快退、带 `skipInterval` 的相对跳转和音量命令；未知消息会确认后忽略；
+- AirPlay 2 type 130 MediaRemote 数据通道：SETUP 返回独立 `dataPort`，使用 `DataStream-Salt` 派生 HAP 帧密钥，解析长度前缀的 MRP protobuf，并兼容公开客户端发送的未加长度前缀 `ConfigureConnectionMessage`；收到 `sync` 请求先回空 `rply` 确认，再用独立 `sync/comm` 帧返回业务 protobuf，符合 pyatv 的 DataStream 顺序；`DEVICE_INFO_MESSAGE` 返回包含稳定标识、设备名、Apple TV 类别和能力字段的 `DeviceInfoMessage`；支持播放、暂停、停止、切换、绝对跳转、15/30 秒快进快退、带 `skipInterval` 的相对跳转和音量命令；未知消息会确认后忽略；
 - type 130 MRP 连接会处理 `DEVICE_INFO_MESSAGE`、`SET_CONNECTION_STATE_MESSAGE`、`CLIENT_UPDATES_CONFIG_MESSAGE`、`GET_KEYBOARD_SESSION_MESSAGE` 和 `GENERIC_MESSAGE` 心跳初始化/保活；配置订阅确认后会主动发送音量控制能力、端点能力变化和当前音量；收到 `GET_STATE_MESSAGE` 时返回当前播放状态、位置和媒体信息，兼容需要在握手后立即读取状态的发送端；
 - type 130 MRP 会根据 `CLIENT_UPDATES_CONFIG_MESSAGE` 的音量/输出设备订阅开关发送更新；音量变化会通过加密 `sync/comm` DataStream 主动推送 `VOLUME_DID_CHANGE_MESSAGE`，并同步发送 `UPDATE_OUTPUT_DEVICE_MESSAGE`；握手完成后补发 `DEVICE_INFO_UPDATE_MESSAGE`，让 Apple Remote 的设备和音量界面保持可见；
 - type 130 MRP 现在解析 `MODIFY_OUTPUT_CONTEXT_REQUEST_MESSAGE`（类型 48、扩展字段 52）和 `REMOVE_OUTPUT_DEVICES_MESSAGE`（类型 66、扩展字段 70）。本机设备 UID 的添加、移除和设置会更新选中状态，并按公开 MRP 客户端行为主动重新发送带 `endpointUID` 的 `UPDATE_OUTPUT_DEVICE_MESSAGE`；未知的外部设备 UID 会被保留为拓扑请求信息，不会伪造第二个本地播放端点；
@@ -46,7 +46,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 2 每个 HTTP/RTSP 响应都会带接收端单调时钟时间和实际处理耗时；音频控制通道会解析 `0xD7` PTP announce，并在时钟身份匹配且样本新鲜时把 `SETRATEANCHORTIME` 的 network time 估算到本机播放时刻，否则回退到收到命令时的本机锚点；该单向估算仍有网络延迟误差；
 - AirPlay 2 加密事件通道按 RTSP 会话持有并随会话关闭，`play`/`paus` 会控制原生音频播放，`stop` 和 `TEARDOWN` 都会结束当前镜像和音频接收流；`spos` 会清空原生音频旧缓冲，等待发送端随后的 RTP 时间锚点完成跳转，URL 视频仍转发到系统播放器；镜像数据 TCP 连接只接受建立 RTSP 会话的发送端地址；
 - 镜像显示 surface 重建后，接收端会通过 AirPlay 2 事件通道发送 `forceKeyFrame`，请求发送端尽快补发 IDR，缩短解码器恢复时的黑屏时间；事件通道不可用时不影响现有投屏链路；
-- HAP 普通配对和旧式 `/pair-setup-pin` 共用一次性四位 PIN；`/pair-pin-start` 或直接开始 HAP Pair-Setup 时会在电视上显示动态 PIN，SRP 状态可跨越 `/pair-pin-start` 与后续配对连接，配对完成或失败后清除；旧式流程继续使用 2048 位 SRP、SHA-1 两计数器会话密钥和 AES-GCM 公钥交换；Transient Pairing 仍按 HAP SRP M1–M4 直接切换加密控制通道；
+- HAP 普通配对和旧式 `/pair-setup-pin` 共用一次性四位 PIN；`/pair-pin-start` 或直接开始 HAP Pair-Setup 时会在电视上显示动态 PIN，SRP 状态按发送端地址保存，因此 Pair-Setup 的 M1/M3/M5 在连接重建或 Wi-Fi 切换后仍可继续，配对完成或失败后清除；旧式流程继续使用 2048 位 SRP、SHA-1 两计数器会话密钥和 AES-GCM 公钥交换；Transient Pairing 仍按 HAP SRP M1–M4 直接切换加密控制通道；
 - AirPlay 2 事件通道建立后会主动发送一次 `updateInfo`，只接受当前 RTSP 会话发送端的连接；电视端媒体按键可通过 `modernMediaRemoteCommand` 反向控制发送端；镜像视频数据端口支持同一会话断线重连；
 - 事件 TCP 连接可以早于 `RECORD` 建立，但初始 `updateInfo` 会严格延迟到 `RECORD` 后发送，使用 `CSeq: 0`；断线重连会重新发送一次，避免发送端因握手时序错误在约 30 秒后关闭会话。事件连接还会校验对端地址，拒绝其他主机的连接。
 - 镜像 AVCC access unit 会剥离 AUD、SPS、PPS 后再送入 API 19 解码器；发送端在帧内更新参数集时，会先刷新解码器配置再交付视频帧；

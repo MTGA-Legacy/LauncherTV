@@ -199,7 +199,15 @@ final class MediaRemoteDataStreamReceiver {
                         + " (" + payload.length + " bytes)");
                 if ("sync".equals(kind)) {
                     byte[] replyPayload = handlePayload(payload);
-                    writeReply(output, header, replyPayload);
+                    // DataStream rply is an acknowledgement only. MRP business
+                    // responses travel as a separate sync/comm frame, as in
+                    // pyatv's reference DataStreamChannel.
+                    synchronized (outputLock) {
+                        writeReply(output, header);
+                        if (replyPayload != null) {
+                            writeDataMessage(output, replyPayload);
+                        }
+                    }
                 }
             }
         } catch (IOException | RuntimeException error) {
@@ -238,13 +246,30 @@ final class MediaRemoteDataStreamReceiver {
         ByteArrayOutputStream replies = new ByteArrayOutputStream();
         boolean sawDeviceInfo = false;
         while (offset < messages.length) {
-            Varint length = readVarint(messages, offset);
-            if (length == null || length.value < 0 || length.value > MAXIMUM_PROTOBUF
-                    || length.value > messages.length - length.nextOffset) {
-                throw new IllegalArgumentException("Invalid MediaRemote protobuf length");
+            Varint length;
+            int nextOffset;
+            int payloadOffset;
+            // ConfigureConnectionMessage is sent unframed by some Apple
+            // clients. A ProtocolMessage always starts with field 1/type
+            // (0x08), while a valid length prefix cannot be that short.
+            if ((messages[offset] & 0xFF) == 0x08) {
+                length = new Varint(messages.length - offset, messages.length);
+                nextOffset = messages.length;
+                payloadOffset = offset;
+                if (length.value > MAXIMUM_PROTOBUF) {
+                    throw new IllegalArgumentException("Unframed MediaRemote protobuf is too large");
+                }
+            } else {
+                length = readVarint(messages, offset);
+                if (length == null || length.value < 0 || length.value > MAXIMUM_PROTOBUF
+                        || length.value > messages.length - length.nextOffset) {
+                    throw new IllegalArgumentException("Invalid MediaRemote protobuf length");
+                }
+                nextOffset = length.nextOffset + (int) length.value;
+                payloadOffset = length.nextOffset;
             }
             byte[] message = new byte[(int) length.value];
-            System.arraycopy(messages, length.nextOffset, message, 0, message.length);
+            System.arraycopy(messages, payloadOffset, message, 0, message.length);
             sawDeviceInfo |= protocolType(message) == 15;
             byte[] messageReply = parseProtocolMessage(message);
             if (messageReply != null) {
@@ -266,7 +291,7 @@ final class MediaRemoteDataStreamReceiver {
                 }
                 appendMessage(replies, deviceInfoUpdateMessage());
             }
-            offset = length.nextOffset + message.length;
+            offset = nextOffset;
         }
         if (replies.size() == 0) {
             // The MRP DEVICE_INFO exchange is acknowledged with an empty
@@ -946,20 +971,24 @@ final class MediaRemoteDataStreamReceiver {
         ByteArrayOutputStream payload = new ByteArrayOutputStream();
         appendMessage(payload, message);
         byte[] framePayload = wrapMessages(payload.toByteArray());
+        synchronized (outputLock) {
+            try {
+                writeDataMessage(output, framePayload);
+            } catch (IOException error) {
+                ReceiverLog.d(TAG, "MediaRemote notification failed: " + error);
+            }
+        }
+    }
+
+    private void writeDataMessage(HapFrameOutputStream output, byte[] framePayload) throws IOException {
         byte[] header = new byte[HEADER_LENGTH];
         writeInt(header, 0, HEADER_LENGTH + framePayload.length);
         System.arraycopy("sync".getBytes(ASCII), 0, header, 4, 4);
         System.arraycopy("comm".getBytes(ASCII), 0, header, 16, 4);
         writeLong(header, 20, outboundSequence.getAndIncrement());
-        synchronized (outputLock) {
-            try {
-                output.write(header);
-                output.write(framePayload);
-                output.flush();
-            } catch (IOException error) {
-                ReceiverLog.d(TAG, "MediaRemote notification failed: " + error);
-            }
-        }
+        output.write(header);
+        output.write(framePayload);
+        output.flush();
     }
 
     private static void appendMessage(ByteArrayOutputStream out, byte[] message) {
@@ -982,19 +1011,14 @@ final class MediaRemoteDataStreamReceiver {
         return BinaryPropertyList.write(envelope);
     }
 
-    private void writeReply(HapFrameOutputStream output, byte[] request, byte[] payload) throws IOException {
-        int size = HEADER_LENGTH + (payload == null ? 0 : payload.length);
+    private void writeReply(HapFrameOutputStream output, byte[] request) throws IOException {
+        int size = HEADER_LENGTH;
         byte[] reply = new byte[HEADER_LENGTH];
         writeInt(reply, 0, size);
         System.arraycopy("rply".getBytes(ASCII), 0, reply, 4, 4);
         System.arraycopy(request, 20, reply, 20, 8);
-        synchronized (outputLock) {
-            output.write(reply);
-            if (payload != null) {
-                output.write(payload);
-            }
-            output.flush();
-        }
+        output.write(reply);
+        output.flush();
     }
 
     private static void writeVarintField(ByteArrayOutputStream out, int field, long value) {
