@@ -709,7 +709,7 @@ final class MediaRemoteDataStreamReceiver {
     /** Sends the endpoint-scoped capability update used by current Remote clients. */
     private byte[] volumeCapabilitiesDidChangeMessage() {
         ByteArrayOutputStream result = new ByteArrayOutputStream();
-        writeVarintField(result, 1, 68); // VOLUME_CONTROL_CAPABILITIES_DID_CHANGE_MESSAGE
+        writeVarintField(result, 1, 64); // VOLUME_CONTROL_CAPABILITIES_DID_CHANGE_MESSAGE
         ByteArrayOutputStream capabilities = new ByteArrayOutputStream();
         writeVarintField(capabilities, 1, 1); // volumeControlAvailable
         writeVarintField(capabilities, 2, 3); // VolumeCapabilities.Both
