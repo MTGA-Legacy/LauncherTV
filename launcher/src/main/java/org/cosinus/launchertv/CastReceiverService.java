@@ -1032,21 +1032,23 @@ public class CastReceiverService extends Service {
 				+ " RelativeTimePosition=\"" + formatTime(position) + "\""
 				+ " TrackDuration=\"" + formatTime(duration) + "\"/></Event>";
 		String body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
-				+ "<e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\"><e:property>";
+				+ "<e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\">";
 		if ("RenderingControl".equals(subscription.service)) {
 			String renderingEvent = "<Event xmlns=\"urn:schemas-upnp-org:metadata-1-0/RCS/\">"
 					+ "<InstanceID val=\"0\" Volume=\"" + currentVolume
 					+ "\" channel=\"Master\"/></Event>";
-			body += "<LastChange xmlns=\"urn:schemas-upnp-org:metadata-1-0/RCS/\">"
+			body += "<e:property><LastChange xmlns=\"urn:schemas-upnp-org:metadata-1-0/RCS/\">"
 					+ escapeXml(renderingEvent) + "</LastChange></e:property></e:propertyset>";
 		} else if ("AVTransport".equals(subscription.service)) {
-			body += "<LastChange xmlns=\"urn:schemas-upnp-org:metadata-1-0/AVT/\">"
+			body += "<e:property><LastChange xmlns=\"urn:schemas-upnp-org:metadata-1-0/AVT/\">"
 					+ escapeXml(event) + "</LastChange></e:property></e:propertyset>";
 		} else {
 			String source = "";
 			String sink = "http-get:*:video/*:*\\nhttp-get:*:audio/*:*";
-			body += "<SourceProtocolInfo>" + escapeXml(source) + "</SourceProtocolInfo>"
-					+ "<SinkProtocolInfo>" + escapeXml(sink) + "</SinkProtocolInfo>"
+			body += "<e:property><SourceProtocolInfo>"
+					+ escapeXml(source) + "</SourceProtocolInfo></e:property>"
+					+ "<e:property><SinkProtocolInfo>" + escapeXml(sink)
+					+ "</SinkProtocolInfo></e:property><e:property>"
 					+ "<CurrentConnectionIDs>0</CurrentConnectionIDs>"
 					+ "</e:property></e:propertyset>";
 		}
