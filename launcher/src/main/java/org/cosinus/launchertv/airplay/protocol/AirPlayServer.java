@@ -1082,6 +1082,7 @@ public final class AirPlayServer {
                 } else if ("stop".equals(value)) {
                     stopStreams();
                     listener.onVideoUrlStopped();
+                    listener.onPhotoStopped();
                 }
             } catch (RuntimeException error) {
                 ReceiverLog.w(TAG, "Invalid AirPlay MediaRemote command", error);
