@@ -98,6 +98,7 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
     private volatile boolean audioPlaying;
     private volatile boolean photoShowing;
     private volatile boolean videoUrlPlaying;
+    private volatile String pairingPin;
     private volatile String clientName;
     private volatile Bitmap photo;
     private volatile NowPlayingInfo nowPlayingInfo;
@@ -135,6 +136,10 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
 
     Bitmap currentPhoto() {
         return photo;
+    }
+
+    String currentPairingPin() {
+        return pairingPin;
     }
 
     boolean isMirroring() {
@@ -517,6 +522,17 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
     }
 
     // ------------------------------------------------------------------ ReceiverListener
+
+    @Override
+    public void onPairingPin(String pin) {
+        pairingPin = pin;
+        updateActivityStatus();
+        if (pin == null) {
+            closeDisplayIfIdle();
+        } else {
+            showDisplay();
+        }
+    }
 
     @Override
     public void onClientConnected(String name, String model) {

@@ -5,6 +5,10 @@ import java.util.Map;
 /** Callbacks from the protocol layer to the media and user interface layer. Called on network threads. */
 public interface ReceiverListener {
 
+    /** Displays or clears the legacy AirPlay PIN shown while a sender pairs. */
+    default void onPairingPin(String pin) {
+    }
+
     /** A client completed its first SETUP. */
     void onClientConnected(String clientName, String clientModel);
 

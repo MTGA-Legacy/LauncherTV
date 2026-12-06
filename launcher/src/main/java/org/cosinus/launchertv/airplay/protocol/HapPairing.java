@@ -31,7 +31,7 @@ final class HapPairing {
 
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final String USERNAME = "Pair-Setup";
-    private static final String PIN = "3939";
+    private static final String FALLBACK_PIN = "3939";
     private static final int TRANSIENT_FLAG = 0x10;
     private static final SRP6GroupParameters GROUP = SRP6StandardGroups.rfc5054_3072;
     private static final BigInteger N = GROUP.getN();
@@ -40,6 +40,8 @@ final class HapPairing {
     private final Ed25519PublicKeyParameters identityPublic;
     private final byte[] pairingIdentifier;
     private final Store store;
+    /** PIN selected by the receiver for the current visible pairing attempt. */
+    private volatile String pin = FALLBACK_PIN;
 
     private SRP6Server srp;
     private byte[] salt;
@@ -52,6 +54,7 @@ final class HapPairing {
     private byte[] verifyKey;
     private byte[][] pendingSessionKeys;
     private boolean transientPairing;
+    private volatile boolean pairingComplete;
 
     HapPairing(byte[] identitySeed, String pairingIdentifier, Store store) {
         identityPrivate = new Ed25519PrivateKeyParameters(identitySeed, 0);
@@ -82,6 +85,20 @@ final class HapPairing {
             ReceiverLog.w("HapPairing", "Pair-Setup failed", error);
         }
         return HapTlv8.withError(Math.max(1, state + 1), 2);
+    }
+
+    /** Applies the PIN shown by the receiver before the SRP challenge is created. */
+    synchronized void setPin(String pin) {
+        if (pin != null && pin.length() == 4) {
+            this.pin = pin;
+        }
+    }
+
+    /** Returns and clears the completion marker for the current HAP pairing. */
+    synchronized boolean consumePairingComplete() {
+        boolean complete = pairingComplete;
+        pairingComplete = false;
+        return complete;
     }
 
     byte[] handlePairVerify(byte[] body) {
@@ -135,11 +152,12 @@ final class HapPairing {
     }
 
     private byte[] pairSetupM2() {
+        pairingComplete = false;
         salt = new byte[16];
         RANDOM.nextBytes(salt);
         SRP6VerifierGenerator generator = new SRP6VerifierGenerator();
         generator.init(GROUP, new SHA512Digest());
-        BigInteger verifier = generator.generateVerifier(salt, USERNAME.getBytes(UTF8), PIN.getBytes(UTF8));
+        BigInteger verifier = generator.generateVerifier(salt, USERNAME.getBytes(UTF8), pin.getBytes(UTF8));
         srp = new SRP6Server();
         srp.init(GROUP, verifier, new SHA512Digest(), RANDOM);
         serverB = pad(srp.generateServerCredentials());
@@ -163,6 +181,7 @@ final class HapPairing {
             return HapTlv8.withError(4, 2);
         }
         if (transientPairing) {
+            pairingComplete = true;
             pendingSessionKeys = new byte[][]{
                     HapCrypto.hkdf(srpKey, "Control-Salt", "Control-Read-Encryption-Key", 32),
                     HapCrypto.hkdf(srpKey, "Control-Salt", "Control-Write-Encryption-Key", 32)
@@ -203,6 +222,7 @@ final class HapPairing {
         if (store != null) {
             store.save(identifier, publicKey);
         }
+        pairingComplete = true;
         byte[] signKey = HapCrypto.hkdf(srpKey, "Pair-Setup-Accessory-Sign-Salt",
                 "Pair-Setup-Accessory-Sign-Info", 32);
         byte[] signature = sign(HapCrypto.concatenate(signKey, pairingIdentifier, identityPublic.getEncoded()));

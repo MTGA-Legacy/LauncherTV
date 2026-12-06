@@ -62,6 +62,11 @@ final class LegacyPinPairing {
         this.accessoryPublicKey = accessoryPublicKey.clone();
     }
 
+    /** Generates the four digit code shown on the receiver during legacy pairing. */
+    static String randomPin() {
+        return String.format(java.util.Locale.US, "%04d", RANDOM.nextInt(10000));
+    }
+
     Result handle(Map<String, Object> plist) {
         if (plist.containsKey("epk") && plist.containsKey("authTag")) {
             return step3(plist);

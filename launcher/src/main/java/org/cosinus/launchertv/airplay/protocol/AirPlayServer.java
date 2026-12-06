@@ -52,6 +52,8 @@ public final class AirPlayServer {
     /** Legacy PIN pairing deliberately survives the short /pair-pin-start connection. */
     private final Object legacyPinLock = new Object();
     private LegacyPinPairing legacyPinPairing;
+    /** Shared PIN shown on the receiver while either HAP or legacy pairing is active. */
+    private String pairingPin;
     /** At most one audio stream may feed the speaker, whichever connection set it up. */
     private AudioStreamReceiver activeAudioReceiver;
     /** Separate from the server lock, which is taken before connection locks; this one is taken after. */
@@ -59,8 +61,30 @@ public final class AirPlayServer {
 
     private void beginLegacyPinPairing() {
         synchronized (legacyPinLock) {
-            legacyPinPairing = new LegacyPinPairing("3939",
+            String pin = LegacyPinPairing.randomPin();
+            pairingPin = pin;
+            legacyPinPairing = new LegacyPinPairing(pin,
                     LegacyPairing.publicKeyForSeed(configuration.identitySeed));
+            listener.onPairingPin(pin);
+        }
+    }
+
+    /** Creates a visible PIN for clients that start HAP Pair-Setup directly. */
+    private String ensurePairingPin() {
+        synchronized (legacyPinLock) {
+            if (pairingPin == null) {
+                pairingPin = LegacyPinPairing.randomPin();
+                listener.onPairingPin(pairingPin);
+            }
+            return pairingPin;
+        }
+    }
+
+    private void clearPairingPin() {
+        synchronized (legacyPinLock) {
+            pairingPin = null;
+            legacyPinPairing = null;
+            listener.onPairingPin(null);
         }
     }
 
@@ -69,17 +93,24 @@ public final class AirPlayServer {
             if (legacyPinPairing == null) {
                 // Some managed clients skip /pair-pin-start and send the first
                 // SRP plist directly; prime a session for that dialect too.
-                legacyPinPairing = new LegacyPinPairing("3939",
+                String pin = LegacyPinPairing.randomPin();
+                pairingPin = pin;
+                legacyPinPairing = new LegacyPinPairing(pin,
                         LegacyPairing.publicKeyForSeed(configuration.identitySeed));
+                listener.onPairingPin(pin);
             }
             LegacyPinPairing.Result result = legacyPinPairing.handle(plist);
             if (result.failed) {
                 legacyPinPairing = null;
+                pairingPin = null;
+                listener.onPairingPin(null);
             } else if (result.complete) {
                 // The public identity is already stable in ReceiverSettings;
                 // keep the completed marker only as an audit state and discard
                 // the SRP material so a later pairing starts fresh.
                 legacyPinPairing = null;
+                pairingPin = null;
+                listener.onPairingPin(null);
             }
             return result;
         }
@@ -707,8 +738,13 @@ public final class AirPlayServer {
                 response.body("application/x-apple-binary-plist", BinaryPropertyList.write(info(request)));
             } else if (method.equals("POST") && path.equals("/pair-setup")) {
                 if (isHapTlv(request)) {
-                    response.body("application/pairing+tlv8", hapPairing.handlePairSetup(request.body,
-                            "4".equals(request.header("X-Apple-HKP"))));
+                    hapPairing.setPin(ensurePairingPin());
+                    byte[] pairingResponse = hapPairing.handlePairSetup(request.body,
+                            "4".equals(request.header("X-Apple-HKP")));
+                    response.body("application/pairing+tlv8", pairingResponse);
+                    if (hapPairing.consumePairingComplete()) {
+                        clearPairingPin();
+                    }
                 } else {
                     if (request.body.length != 32) {
                         ReceiverLog.w(TAG, "pair-setup with " + request.body.length
@@ -718,9 +754,8 @@ public final class AirPlayServer {
                 }
             } else if (method.equals("POST") && path.equals("/pair-pin-start")) {
                 // AirPlay clients use this endpoint before normal HAP pairing to
-                // ask the receiver to show its PIN. This receiver uses the fixed
-                // development PIN 3939. The old AirPlay flow closes this short
-                // bootstrap connection before the plist SRP exchange begins.
+                // Ask the receiver to show a fresh PIN. The old AirPlay flow
+                // closes this short bootstrap connection before SRP begins.
                 beginLegacyPinPairing();
                 ReceiverLog.i(TAG, "AirPlay pair-pin-start acknowledged");
                 response.closeAfterSending = true;

@@ -16,6 +16,8 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.TextView;
+import android.view.Gravity;
 
 /** Full screen output for AirPlay mirrored video and photos. Back ends the session. */
 public final class AirPlayDisplayActivity extends Activity
@@ -25,6 +27,7 @@ public final class AirPlayDisplayActivity extends Activity
 	private FrameLayout container;
 	private SurfaceView surfaceView;
 	private ImageView photoView;
+	private TextView pairingPinView;
 	private int videoWidth;
 	private int videoHeight;
 
@@ -52,8 +55,18 @@ public final class AirPlayDisplayActivity extends Activity
 		photoView = new ImageView(this);
 		photoView.setBackgroundColor(Color.BLACK);
 		photoView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+		pairingPinView = new TextView(this);
+		pairingPinView.setTextColor(Color.WHITE);
+		pairingPinView.setTextSize(30);
+		pairingPinView.setGravity(Gravity.CENTER);
+		pairingPinView.setBackgroundColor(0xB0000000);
 		container.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1));
 		container.addView(photoView, new FrameLayout.LayoutParams(-1, -1));
+		FrameLayout.LayoutParams pinParameters = new FrameLayout.LayoutParams(-1, -2,
+				Gravity.CENTER);
+		pinParameters.leftMargin = 80;
+		pinParameters.rightMargin = 80;
+		container.addView(pairingPinView, pinParameters);
 		setContentView(container);
 		surfaceView.getHolder().addCallback(this);
 		hideSystemUi();
@@ -64,7 +77,8 @@ public final class AirPlayDisplayActivity extends Activity
 		super.onResume();
 		current = this;
 		AirPlayReceiverService service = AirPlayReceiverService.instance();
-		if (service == null || (!service.isMirroring() && service.currentPhoto() == null)) {
+		if (service == null || (!service.isMirroring() && service.currentPhoto() == null
+				&& service.currentPairingPin() == null)) {
 			finish();
 			return;
 		}
@@ -137,6 +151,14 @@ public final class AirPlayDisplayActivity extends Activity
 	private void showPhoto() {
 		AirPlayReceiverService service = AirPlayReceiverService.instance();
 		Bitmap photo = service == null ? null : service.currentPhoto();
+		String pin = service == null ? null : service.currentPairingPin();
+		if (pin != null) {
+			pairingPinView.setText("AirPlay PIN\n" + pin);
+			pairingPinView.setVisibility(View.VISIBLE);
+		} else {
+			pairingPinView.setText("");
+			pairingPinView.setVisibility(View.GONE);
+		}
 		if (photo != null) {
 			photoView.setImageBitmap(photo);
 			photoView.setVisibility(View.VISIBLE);
