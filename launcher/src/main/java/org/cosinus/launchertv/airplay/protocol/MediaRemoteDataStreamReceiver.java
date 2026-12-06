@@ -337,7 +337,6 @@ final class MediaRemoteDataStreamReceiver {
         byte[] setState = null;
         byte[] setArtwork = null;
         byte[] clientUpdatesConfig = null;
-        byte[] genericMessage = null;
         byte[] modifyOutputContext = null;
         byte[] removeOutputDevices = null;
         boolean playbackQueueRequest = false;
@@ -364,9 +363,6 @@ final class MediaRemoteDataStreamReceiver {
                 playbackQueueRequest = true;
             } else if (field.number == 21 && field.wireType == 2) {
                 clientUpdatesConfig = field.bytes;
-            } else if (field.number == 46 && field.wireType == 2) {
-                // GenericMessage is the payload used by the MRP heartbeat.
-                genericMessage = field.bytes;
             } else if (field.number == 52 && field.wireType == 2) {
                 // MODIFY_OUTPUT_CONTEXT_REQUEST_MESSAGE extension.
                 modifyOutputContext = field.bytes;
@@ -426,10 +422,10 @@ final class MediaRemoteDataStreamReceiver {
         } else if (type == 5 && setArtwork != null) {
             parseSetArtwork(setArtwork);
         } else if (type == 42) {
-            // GENERIC_MESSAGE is the MRP heartbeat. Preserve its payload and
-            // identifier so clients that validate the response type/content
-            // keep the DataStream connection alive.
-            return genericResult(identifier, genericMessage);
+            // GENERIC_MESSAGE is the MRP heartbeat. The pyatv reference
+            // receiver answers with an UNKNOWN_MESSAGE carrying the same
+            // identifier; the heartbeat has no business payload to echo.
+            return emptyResult(identifier);
         }
         return null;
     }
@@ -740,18 +736,6 @@ final class MediaRemoteDataStreamReceiver {
         writeVarintField(result, 1, 0); // UNKNOWN_MESSAGE / empty acknowledgement
         addIdentifier(result, identifier);
         writeStringField(result, 85, UUID.randomUUID().toString().toUpperCase());
-        return result.toByteArray();
-    }
-
-    /** Returns a protocol-correct response to an MRP GenericMessage heartbeat. */
-    private byte[] genericResult(String identifier, byte[] genericMessage) {
-        ByteArrayOutputStream result = new ByteArrayOutputStream();
-        writeVarintField(result, 1, 42); // GENERIC_MESSAGE
-        addIdentifier(result, identifier);
-        writeStringField(result, 85, UUID.randomUUID().toString().toUpperCase());
-        if (genericMessage != null) {
-            writeBytesField(result, 46, genericMessage); // GenericMessage extension
-        }
         return result.toByteArray();
     }
 
