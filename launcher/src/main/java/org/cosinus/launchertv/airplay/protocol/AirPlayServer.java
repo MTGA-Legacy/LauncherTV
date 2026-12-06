@@ -2073,6 +2073,22 @@ public final class AirPlayServer {
                                             return audioVolumeDb <= -143.9f
                                                     ? 0.0f : (float) Math.pow(10.0, audioVolumeDb / 20.0);
                                         }
+
+                                        @Override
+                                        public boolean isMuted() {
+                                            return muted;
+                                        }
+
+                                        @Override
+                                        public void onMuteChanged(boolean value) {
+                                            muted = value;
+                                            audioVolumeDb = effectiveVolumeDb();
+                                            notifyVolumeChanged();
+                                            MediaRemoteDataStreamReceiver remote = mediaRemoteDataStreamReceiver;
+                                            if (remote != null) {
+                                                remote.notifyMuteChanged(value);
+                                            }
+                                        }
                                     });
                             mediaRemoteDataStreamReceiver.start();
                         }

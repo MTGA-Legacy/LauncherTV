@@ -38,6 +38,10 @@ final class MediaRemoteDataStreamReceiver {
         void onNowPlaying(NowPlayingInfo info);
 
         float currentVolume();
+
+        boolean isMuted();
+
+        void onMuteChanged(boolean muted);
     }
 
     private static final String TAG = "AirPlayMediaRemote";
@@ -336,6 +340,8 @@ final class MediaRemoteDataStreamReceiver {
         byte[] sendCommand = null;
         byte[] getVolume = null;
         byte[] setVolume = null;
+        byte[] getVolumeMuted = null;
+        byte[] setVolumeMuted = null;
         byte[] setState = null;
         byte[] setArtwork = null;
         byte[] clientUpdatesConfig = null;
@@ -358,6 +364,10 @@ final class MediaRemoteDataStreamReceiver {
                 setVolume = field.bytes;
             } else if (field.number == 53 && field.wireType == 2) {
                 getVolume = field.bytes;
+            } else if (field.number == 98 && field.wireType == 2) {
+                getVolumeMuted = field.bytes;
+            } else if (field.number == 100 && field.wireType == 2) {
+                setVolumeMuted = field.bytes;
             } else if (field.number == 9 && field.wireType == 2) {
                 setState = field.bytes;
             } else if (field.number == 10 && field.wireType == 2) {
@@ -385,6 +395,12 @@ final class MediaRemoteDataStreamReceiver {
             return volumeDidChangeResult(listener.currentVolume(), identifier);
         } else if (type == 49 && getVolume != null) {
             return volumeResult(listener.currentVolume(), identifier);
+        } else if (type == 126 && getVolumeMuted != null) {
+            return volumeMutedResult(listener.isMuted(), identifier);
+        } else if (type == 128 && setVolumeMuted != null) {
+            boolean muted = parseSetVolumeMuted(setVolumeMuted);
+            listener.onMuteChanged(muted);
+            return volumeMutedDidChangeResult(muted, identifier);
         } else if (type == 4 && setState != null) {
             parseSetState(setState);
         } else if (type == 3) {
@@ -611,6 +627,20 @@ final class MediaRemoteDataStreamReceiver {
                 return;
             }
         }
+    }
+
+    private boolean parseSetVolumeMuted(byte[] data) {
+        ProtoReader reader = new ProtoReader(data);
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null) {
+                return false;
+            }
+            if (field.number == 1 && field.wireType == 0) {
+                return field.varint != 0;
+            }
+        }
+        return false;
     }
 
     private void parseSetState(byte[] data) {
@@ -1031,6 +1061,27 @@ final class MediaRemoteDataStreamReceiver {
         return result.toByteArray();
     }
 
+    private byte[] volumeMutedResult(boolean muted, String identifier) {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 127); // GET_VOLUME_MUTED_RESULT_MESSAGE
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        writeVarintField(body, 1, muted ? 1 : 0);
+        writeBytesField(result, 99, body.toByteArray());
+        addIdentifier(result, identifier);
+        return result.toByteArray();
+    }
+
+    private byte[] volumeMutedDidChangeResult(boolean muted, String identifier) {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 129); // VOLUME_MUTED_DID_CHANGE_MESSAGE
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        writeVarintField(body, 1, muted ? 1 : 0);
+        writeStringField(body, 2, receiverIdentifier); // outputDeviceUID
+        writeBytesField(result, 101, body.toByteArray());
+        addIdentifier(result, identifier);
+        return result.toByteArray();
+    }
+
     /** Unsolicited MRP notification describing the receiver volume controls. */
     private byte[] volumeAvailabilityMessage() {
         ByteArrayOutputStream result = new ByteArrayOutputStream();
@@ -1092,6 +1143,7 @@ final class MediaRemoteDataStreamReceiver {
         writeVarintField(descriptor, 15, 1); // supportsExternalScreen
         writeFixed32Field(descriptor, 24, Float.floatToIntBits(
                 Math.max(0.0f, Math.min(1.0f, currentVolume))));
+        writeVarintField(descriptor, 68, listener.isMuted() ? 1 : 0); // volumeMuted
         writeVarintField(descriptor, 25, outputDeviceSelected ? 1 : 0);
         writeVarintField(descriptor, 29, 1); // supportsBufferedAirPlay
         writeVarintField(descriptor, 33, outputDeviceSelected ? 1 : 0);
@@ -1113,6 +1165,16 @@ final class MediaRemoteDataStreamReceiver {
         }
         if (outputDeviceUpdatesEnabled) {
             sendUnsolicited(outputDeviceUpdateMessage(currentVolume));
+        }
+    }
+
+    /** Sends a runtime MRP mute update on the encrypted DataStream channel. */
+    void notifyMuteChanged(boolean muted) {
+        if (volumeUpdatesEnabled) {
+            sendUnsolicited(volumeMutedDidChangeResult(muted, null));
+        }
+        if (outputDeviceUpdatesEnabled) {
+            sendUnsolicited(outputDeviceUpdateMessage(listener.currentVolume()));
         }
     }
 
