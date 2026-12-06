@@ -235,6 +235,14 @@ final class MediaRemoteDataStreamReceiver {
                 writeVarint(replies, messageReply.length);
                 replies.write(messageReply, 0, messageReply.length);
             }
+            if (protocolType(message) == 16) {
+                // CLIENT_UPDATES_CONFIG completes the normal MRP bootstrap.
+                // Advertise the receiver's volume capabilities immediately so
+                // Remote clients can enable their volume slider without waiting
+                // for a later unsolicited update.
+                appendMessage(replies, volumeAvailabilityMessage());
+                appendMessage(replies, volumeDidChangeNotification(listener.currentVolume()));
+            }
             offset = length.nextOffset + message.length;
         }
         if (replies.size() == 0) {
@@ -670,6 +678,36 @@ final class MediaRemoteDataStreamReceiver {
         writeBytesField(result, 56, volume.toByteArray());
         addIdentifier(result, identifier);
         return result.toByteArray();
+    }
+
+    /** Unsolicited MRP notification describing the receiver volume controls. */
+    private byte[] volumeAvailabilityMessage() {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 17); // VOLUME_CONTROL_AVAILABILITY_MESSAGE
+        ByteArrayOutputStream availability = new ByteArrayOutputStream();
+        writeVarintField(availability, 1, 1); // volumeControlAvailable
+        writeVarintField(availability, 2, 3); // VolumeCapabilities.Both
+        writeBytesField(result, 22, availability.toByteArray());
+        writeStringField(result, 85, receiverIdentifier);
+        return result.toByteArray();
+    }
+
+    /** Unsolicited current volume update paired with volumeAvailabilityMessage. */
+    private byte[] volumeDidChangeNotification(float currentVolume) {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 52); // VOLUME_DID_CHANGE_MESSAGE
+        ByteArrayOutputStream volume = new ByteArrayOutputStream();
+        float normalized = Math.max(0.0f, Math.min(1.0f, currentVolume));
+        writeFixed32Field(volume, 1, Float.floatToIntBits(normalized));
+        writeStringField(volume, 3, receiverIdentifier); // outputDeviceUID
+        writeBytesField(result, 56, volume.toByteArray());
+        writeStringField(result, 85, receiverIdentifier);
+        return result.toByteArray();
+    }
+
+    private static void appendMessage(ByteArrayOutputStream out, byte[] message) {
+        writeVarint(out, message.length);
+        out.write(message, 0, message.length);
     }
 
     private byte[] wrapMessage(byte[] message) {

@@ -17,7 +17,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 2 HAP 镜像视频 ChaCha20-Poly1305（128 字节视频头作为 AAD、逐帧 nonce）和旧 AES-CTR 兼容路径；
 - AirPlay 2 `updateMRNowPlayingInfo` / `updateMRPlaybackState` / `updateMRNowPlayingClient` 正在播放信息，以及 AirPlay 1 DMAP 标题、艺术家、专辑、封面和 `progress: start/curr/end` RTP 进度；元数据进入后台服务状态通知，发送端应用标识保存到当前 RTSP 连接并记录日志；`mrNowPlayingClient` 的 protobuf 字段会被解析并保存，未知字段会跳过；
 - AirPlay 2 type 130 MediaRemote 数据通道：SETUP 返回独立 `dataPort`，使用 `DataStream-Salt` 派生 HAP 帧密钥，解析长度前缀的 MRP protobuf；`DEVICE_INFO_MESSAGE` 返回包含稳定标识、设备名、Apple TV 类别和能力字段的 `DeviceInfoMessage`；支持播放、暂停、停止、切换、绝对跳转、15/30 秒快进快退、带 `skipInterval` 的相对跳转和音量命令；未知消息会确认后忽略；
-- type 130 MRP 连接会处理 `DEVICE_INFO_MESSAGE`、`SET_CONNECTION_STATE_MESSAGE`、`CLIENT_UPDATES_CONFIG_MESSAGE`、`GET_KEYBOARD_SESSION_MESSAGE` 和 `GENERIC_MESSAGE` 心跳初始化/保活；收到 `GET_STATE_MESSAGE` 时返回当前播放状态、位置和媒体信息，兼容需要在握手后立即读取状态的发送端；
+- type 130 MRP 连接会处理 `DEVICE_INFO_MESSAGE`、`SET_CONNECTION_STATE_MESSAGE`、`CLIENT_UPDATES_CONFIG_MESSAGE`、`GET_KEYBOARD_SESSION_MESSAGE` 和 `GENERIC_MESSAGE` 心跳初始化/保活；配置订阅确认后会主动发送音量控制能力和当前音量；收到 `GET_STATE_MESSAGE` 时返回当前播放状态、位置和媒体信息，兼容需要在握手后立即读取状态的发送端；
 - MediaRemote 的 `updateMRPlaybackState` 和 type 130 `SET_STATE_MESSAGE` 会分别处理播放、暂停、停止状态；停止状态会释放当前原生音频、URL 视频和图片会话，避免发送端已停止而电视仍保留旧播放流；
 - type 130 的 `SET_STATE_MESSAGE`/`SET_ARTWORK_MESSAGE` 也会解析标题、艺术家、专辑、时长、进度、播放速率和 JPEG 封面，接入现有后台媒体通知；
 - `SET_STATE_MESSAGE` 还会读取 `PlaybackQueue` 的首个 `ContentItem.artworkData`，并响应 `PLAYBACK_QUEUE_REQUEST_MESSAGE` 返回当前状态和 JPEG 封面，兼容把封面随完整播放状态一起发送或按请求获取的客户端；
