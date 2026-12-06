@@ -14,6 +14,8 @@ import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.UUID;
@@ -64,6 +66,8 @@ final class MediaRemoteDataStreamReceiver {
     /** MRP clients opt into these notifications with CLIENT_UPDATES_CONFIG. */
     private volatile boolean volumeUpdatesEnabled = true;
     private volatile boolean outputDeviceUpdatesEnabled = true;
+    /** Whether this receiver is currently selected in the output context. */
+    private volatile boolean outputDeviceSelected = true;
     /** Last connection state reported by the sender (MRP Playing/Paused/Stopped). */
     private int playbackState = 2;
 
@@ -290,6 +294,8 @@ final class MediaRemoteDataStreamReceiver {
         byte[] setState = null;
         byte[] setArtwork = null;
         byte[] clientUpdatesConfig = null;
+        byte[] modifyOutputContext = null;
+        byte[] removeOutputDevices = null;
         boolean playbackQueueRequest = false;
         while (reader.hasNext()) {
             Field field = reader.next();
@@ -314,6 +320,12 @@ final class MediaRemoteDataStreamReceiver {
                 playbackQueueRequest = true;
             } else if (field.number == 21 && field.wireType == 2) {
                 clientUpdatesConfig = field.bytes;
+            } else if (field.number == 52 && field.wireType == 2) {
+                // MODIFY_OUTPUT_CONTEXT_REQUEST_MESSAGE extension.
+                modifyOutputContext = field.bytes;
+            } else if (field.number == 70 && field.wireType == 2) {
+                // REMOVE_OUTPUT_DEVICES_MESSAGE extension.
+                removeOutputDevices = field.bytes;
             }
         }
         if (type == 1 && sendCommand != null) {
@@ -347,6 +359,14 @@ final class MediaRemoteDataStreamReceiver {
             // the identifier when the sender supplies one.
             parseClientUpdatesConfig(clientUpdatesConfig);
             return emptyResult(identifier);
+        } else if (type == 48 && modifyOutputContext != null) {
+            handleModifyOutputContext(modifyOutputContext);
+            // The reference MRP clients wait for the resulting output-device
+            // notification instead of a separate business response.
+            return null;
+        } else if (type == 66 && removeOutputDevices != null) {
+            handleRemoveOutputDevices(removeOutputDevices);
+            return null;
         } else if (type == 24) {
             // Remote clients request a keyboard session during normal MRP
             // bootstrap. The launcher has no text input surface, but the
@@ -364,6 +384,85 @@ final class MediaRemoteDataStreamReceiver {
             return emptyResult(identifier);
         }
         return null;
+    }
+
+    /** Applies the local endpoint portion of a speaker-group modification. */
+    private void handleModifyOutputContext(byte[] data) {
+        List<String> adding = new ArrayList<>();
+        List<String> removing = new ArrayList<>();
+        List<String> setting = new ArrayList<>();
+        List<String> clusterAdding = new ArrayList<>();
+        List<String> clusterRemoving = new ArrayList<>();
+        List<String> clusterSetting = new ArrayList<>();
+        ProtoReader reader = new ProtoReader(data);
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null || field.wireType != 2) {
+                continue;
+            }
+            String value = new String(field.bytes, UTF8);
+            if (field.number == 2) {
+                adding.add(value);
+            } else if (field.number == 3) {
+                removing.add(value);
+            } else if (field.number == 4) {
+                setting.add(value);
+            } else if (field.number == 5) {
+                clusterAdding.add(value);
+            } else if (field.number == 6) {
+                clusterRemoving.add(value);
+            } else if (field.number == 7) {
+                clusterSetting.add(value);
+            }
+        }
+        boolean changed = false;
+        if (containsReceiver(adding) || containsReceiver(clusterAdding)) {
+            outputDeviceSelected = true;
+            changed = true;
+        }
+        if (containsReceiver(removing) || containsReceiver(clusterRemoving)) {
+            outputDeviceSelected = false;
+            changed = true;
+        }
+        if (!setting.isEmpty() || !clusterSetting.isEmpty()) {
+            outputDeviceSelected = containsReceiver(setting) || containsReceiver(clusterSetting);
+            changed = true;
+        }
+        if (changed) {
+            ReceiverLog.i(TAG, "MediaRemote output context changed: selected="
+                    + outputDeviceSelected);
+            sendOutputDeviceUpdate();
+        }
+    }
+
+    /** Applies a direct output-device removal request to this endpoint. */
+    private void handleRemoveOutputDevices(byte[] data) {
+        ProtoReader reader = new ProtoReader(data);
+        boolean removed = false;
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null || field.wireType != 2 || field.number != 1) {
+                continue;
+            }
+            if (receiverIdentifier.equals(new String(field.bytes, UTF8))) {
+                removed = true;
+                break;
+            }
+        }
+        if (removed) {
+            outputDeviceSelected = false;
+            ReceiverLog.i(TAG, "MediaRemote removed local output device");
+            sendOutputDeviceUpdate();
+        }
+    }
+
+    private boolean containsReceiver(List<String> values) {
+        for (String value : values) {
+            if (receiverIdentifier.equalsIgnoreCase(value)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void parseClientUpdatesConfig(byte[] data) {
@@ -807,14 +906,15 @@ final class MediaRemoteDataStreamReceiver {
         writeVarintField(descriptor, 15, 1); // supportsExternalScreen
         writeFixed32Field(descriptor, 24, Float.floatToIntBits(
                 Math.max(0.0f, Math.min(1.0f, currentVolume))));
-        writeVarintField(descriptor, 25, 1); // isVolumeControlAvailable
+        writeVarintField(descriptor, 25, outputDeviceSelected ? 1 : 0);
         writeVarintField(descriptor, 29, 1); // supportsBufferedAirPlay
-        writeVarintField(descriptor, 33, 1); // isAirPlayReceiverSessionActive
+        writeVarintField(descriptor, 33, outputDeviceSelected ? 1 : 0);
         writeVarintField(descriptor, 37, 3); // volumeCapabilities.Both
         writeVarintField(descriptor, 39, 1); // supportsHAP
         writeVarintField(descriptor, 59, 1); // isClusterLeader
         ByteArrayOutputStream update = new ByteArrayOutputStream();
         writeBytesField(update, 1, descriptor.toByteArray()); // outputDevices[0]
+        writeStringField(update, 2, receiverIdentifier); // endpointUID
         writeBytesField(result, 69, update.toByteArray());
         writeStringField(result, 85, receiverIdentifier);
         return result.toByteArray();
@@ -827,6 +927,13 @@ final class MediaRemoteDataStreamReceiver {
         }
         if (outputDeviceUpdatesEnabled) {
             sendUnsolicited(outputDeviceUpdateMessage(currentVolume));
+        }
+    }
+
+    /** Re-announces the current output route after an MRP topology request. */
+    private void sendOutputDeviceUpdate() {
+        if (outputDeviceUpdatesEnabled) {
+            sendUnsolicited(outputDeviceUpdateMessage(listener.currentVolume()));
         }
     }
 
