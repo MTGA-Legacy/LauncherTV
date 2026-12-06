@@ -205,7 +205,7 @@ final class MediaRemoteDataStreamReceiver {
         }
         byte[] messages = (byte[]) data;
         int offset = 0;
-        byte[] reply = null;
+        ByteArrayOutputStream replies = new ByteArrayOutputStream();
         while (offset < messages.length) {
             Varint length = readVarint(messages, offset);
             if (length == null || length.value < 0 || length.value > MAXIMUM_PROTOBUF
@@ -216,11 +216,12 @@ final class MediaRemoteDataStreamReceiver {
             System.arraycopy(messages, length.nextOffset, message, 0, message.length);
             byte[] messageReply = parseProtocolMessage(message);
             if (messageReply != null) {
-                reply = messageReply;
+                writeVarint(replies, messageReply.length);
+                replies.write(messageReply, 0, messageReply.length);
             }
             offset = length.nextOffset + message.length;
         }
-        return reply == null ? null : wrapMessage(reply);
+        return replies.size() == 0 ? null : wrapMessages(replies.toByteArray());
     }
 
     private byte[] parseProtocolMessage(byte[] message) {
@@ -351,8 +352,12 @@ final class MediaRemoteDataStreamReceiver {
         ByteArrayOutputStream data = new ByteArrayOutputStream();
         writeVarint(data, message.length);
         data.write(message, 0, message.length);
+        return wrapMessages(data.toByteArray());
+    }
+
+    private byte[] wrapMessages(byte[] dataBytes) {
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("data", data.toByteArray());
+        params.put("data", dataBytes);
         Map<String, Object> envelope = new LinkedHashMap<>();
         envelope.put("params", params);
         return BinaryPropertyList.write(envelope);
