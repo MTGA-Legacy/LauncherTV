@@ -253,6 +253,7 @@ final class MediaRemoteDataStreamReceiver {
             return sendCommandResult();
         } else if (type == 51 && setVolume != null) {
             parseSetVolume(setVolume);
+            return volumeDidChangeResult(listener.currentVolume());
         } else if (type == 49 && getVolume != null) {
             return volumeResult(listener.currentVolume());
         } else if (type == 4 && setState != null) {
@@ -352,6 +353,16 @@ final class MediaRemoteDataStreamReceiver {
         float normalized = Math.max(0.0f, Math.min(1.0f, currentVolume));
         writeFixed32Field(volume, 1, Float.floatToIntBits(normalized));
         writeBytesField(result, 54, volume.toByteArray());
+        return result.toByteArray();
+    }
+
+    private byte[] volumeDidChangeResult(float currentVolume) {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 52); // VOLUME_DID_CHANGE_MESSAGE
+        ByteArrayOutputStream volume = new ByteArrayOutputStream();
+        float normalized = Math.max(0.0f, Math.min(1.0f, currentVolume));
+        writeFixed32Field(volume, 1, Float.floatToIntBits(normalized));
+        writeBytesField(result, 56, volume.toByteArray());
         return result.toByteArray();
     }
 
