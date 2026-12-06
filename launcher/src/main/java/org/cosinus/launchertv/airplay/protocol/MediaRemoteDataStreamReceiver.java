@@ -31,11 +31,14 @@ final class MediaRemoteDataStreamReceiver {
     interface Listener {
         void onCommand(int command, Double positionSeconds, Double skipIntervalSeconds, Float volume);
 
+        void onNowPlaying(NowPlayingInfo info);
+
         float currentVolume();
     }
 
     private static final String TAG = "AirPlayMediaRemote";
     private static final Charset ASCII = Charset.forName("US-ASCII");
+    private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final int HEADER_LENGTH = 32;
     private static final int MAXIMUM_MESSAGE = 1024 * 1024;
     private static final int MAXIMUM_PROTOBUF = 256 * 1024;
@@ -49,6 +52,7 @@ final class MediaRemoteDataStreamReceiver {
     private volatile Thread readerThread;
     private volatile Socket socket;
     private volatile boolean running;
+    private NowPlayingInfo nowPlayingInfo;
 
     MediaRemoteDataStreamReceiver(byte[] sharedSecret, long seed, InetAddress expectedPeer,
             Listener listener) throws IOException {
@@ -231,6 +235,7 @@ final class MediaRemoteDataStreamReceiver {
         byte[] getVolume = null;
         byte[] setVolume = null;
         byte[] setState = null;
+        byte[] setArtwork = null;
         while (reader.hasNext()) {
             Field field = reader.next();
             if (field == null) {
@@ -246,6 +251,8 @@ final class MediaRemoteDataStreamReceiver {
                 getVolume = field.bytes;
             } else if (field.number == 9 && field.wireType == 2) {
                 setState = field.bytes;
+            } else if (field.number == 10 && field.wireType == 2) {
+                setArtwork = field.bytes;
             }
         }
         if (type == 1 && sendCommand != null) {
@@ -258,6 +265,8 @@ final class MediaRemoteDataStreamReceiver {
             return volumeResult(listener.currentVolume());
         } else if (type == 4 && setState != null) {
             parseSetState(setState);
+        } else if (type == 5 && setArtwork != null) {
+            parseSetArtwork(setArtwork);
         }
         return null;
     }
@@ -319,25 +328,99 @@ final class MediaRemoteDataStreamReceiver {
 
     private void parseSetState(byte[] data) {
         ProtoReader reader = new ProtoReader(data);
+        byte[] nowPlaying = null;
+        int playbackState = -1;
         while (reader.hasNext()) {
             Field field = reader.next();
             if (field == null) {
                 return;
             }
-            if (field.number == 6 && field.wireType == 0) {
-                // The published MRP schema defines Playing=1 and Paused=2.
-                // Some senders also emit the MediaRemote stopped value (3),
-                // which is safe to translate to the receiver stop command.
-                int state = (int) field.varint;
-                if (state == 1) {
-                    listener.onCommand(1, null, null, null);
-                } else if (state == 2) {
-                    listener.onCommand(2, null, null, null);
-                } else if (state == 3) {
-                    listener.onCommand(4, null, null, null);
-                }
+            if (field.number == 1 && field.wireType == 2) {
+                nowPlaying = field.bytes;
+            } else if (field.number == 6 && field.wireType == 0) {
+                playbackState = (int) field.varint;
             }
         }
+        if (nowPlaying != null) {
+            NowPlayingInfo updated = parseNowPlayingInfo(nowPlaying);
+            if (updated != null) {
+                nowPlayingInfo = updated;
+                listener.onNowPlaying(updated);
+            }
+        }
+        // MRP's SetStateMessage schema defines Playing=1 and Paused=2. Newer
+        // senders may use the broader MediaRemote values 3=stopped, 4=interrupted,
+        // and 5=seeking; the latter two are safe pause states for this receiver.
+        if (playbackState == 1) {
+            listener.onCommand(1, null, null, null);
+        } else if (playbackState == 2 || playbackState == 4 || playbackState == 5) {
+            listener.onCommand(2, null, null, null);
+        } else if (playbackState == 3) {
+            listener.onCommand(4, null, null, null);
+        }
+    }
+
+    private void parseSetArtwork(byte[] data) {
+        ProtoReader reader = new ProtoReader(data);
+        byte[] artwork = null;
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null) {
+                return;
+            }
+            if (field.number == 1 && field.wireType == 2) {
+                artwork = field.bytes;
+                break;
+            }
+        }
+        if (artwork == null || artwork.length == 0) {
+            return;
+        }
+        if (nowPlayingInfo == null) {
+            nowPlayingInfo = new NowPlayingInfo(null, null, null, 0.0, 0.0,
+                    1.0f, null, null);
+        }
+        nowPlayingInfo = nowPlayingInfo.withArtwork("image/jpeg", artwork);
+        listener.onNowPlaying(nowPlayingInfo);
+    }
+
+    private NowPlayingInfo parseNowPlayingInfo(byte[] data) {
+        String title = nowPlayingInfo == null ? null : nowPlayingInfo.title;
+        String artist = nowPlayingInfo == null ? null : nowPlayingInfo.artist;
+        String album = nowPlayingInfo == null ? null : nowPlayingInfo.album;
+        double duration = nowPlayingInfo == null ? 0.0 : nowPlayingInfo.durationSeconds;
+        double elapsed = nowPlayingInfo == null ? 0.0 : nowPlayingInfo.elapsedSeconds;
+        float rate = nowPlayingInfo == null ? 1.0f : nowPlayingInfo.playbackRate;
+        boolean found = false;
+        ProtoReader reader = new ProtoReader(data);
+        while (reader.hasNext()) {
+            Field field = reader.next();
+            if (field == null) {
+                return null;
+            }
+            if (field.number == 1 && field.wireType == 2) {
+                album = new String(field.bytes, UTF8);
+                found = true;
+            } else if (field.number == 2 && field.wireType == 2) {
+                artist = new String(field.bytes, UTF8);
+                found = true;
+            } else if (field.number == 3 && field.wireType == 1) {
+                duration = Double.longBitsToDouble(field.fixed64);
+                found = true;
+            } else if (field.number == 4 && field.wireType == 1) {
+                elapsed = Double.longBitsToDouble(field.fixed64);
+                found = true;
+            } else if (field.number == 5 && field.wireType == 5) {
+                rate = Float.intBitsToFloat(field.fixed32);
+                found = true;
+            } else if (field.number == 9 && field.wireType == 2) {
+                title = new String(field.bytes, UTF8);
+                found = true;
+            }
+        }
+        return found ? new NowPlayingInfo(title, artist, album, Math.max(0.0, duration),
+                Math.max(0.0, elapsed), rate, nowPlayingInfo == null ? null : nowPlayingInfo.artworkMimeType,
+                nowPlayingInfo == null ? null : nowPlayingInfo.artwork) : null;
     }
 
     private byte[] sendCommandResult() {

@@ -1586,6 +1586,12 @@ public final class AirPlayServer {
                                         }
 
                                         @Override
+                                        public void onNowPlaying(NowPlayingInfo info) {
+                                            nowPlayingInfo = info;
+                                            listener.onNowPlaying(info);
+                                        }
+
+                                        @Override
                                         public float currentVolume() {
                                             return audioVolumeDb <= -143.9f
                                                     ? 0.0f : (float) Math.pow(10.0, audioVolumeDb / 20.0);
