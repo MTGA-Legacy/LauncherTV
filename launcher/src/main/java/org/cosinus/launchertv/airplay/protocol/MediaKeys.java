@@ -51,6 +51,7 @@ public final class MediaKeys {
     public static final class MirrorDecryptor {
         private final Cipher blockCipher;
         private final byte[] counter;
+        private final byte[] initialCounter;
         private final byte[] keystream = new byte[16];
         private int keystreamPosition = 16;
         private byte[] counterBlocks = new byte[0];
@@ -73,6 +74,7 @@ public final class MediaKeys {
                 chachaCounter = 0;
                 blockCipher = null;
                 counter = null;
+                initialCounter = null;
                 return;
             }
             if (secret == null || secret.length < 16) {
@@ -87,6 +89,7 @@ public final class MediaKeys {
             digest.update(("AirPlayStreamIV" + connection).getBytes(UTF_8));
             digest.update(secret, 0, 16);
             counter = Arrays.copyOf(digest.digest(), 16);
+            initialCounter = counter.clone();
 
             blockCipher = Cipher.getInstance("AES/ECB/NoPadding");
             blockCipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"));
@@ -96,8 +99,19 @@ public final class MediaKeys {
             return chachaKey != null;
         }
 
+        /** Resets packet crypto when the sender reconnects to the same SETUP port. */
+        public synchronized void reset() {
+            if (isChaCha()) {
+                chachaCounter = 0L;
+                return;
+            }
+            System.arraycopy(initialCounter, 0, counter, 0, counter.length);
+            Arrays.fill(keystream, (byte) 0);
+            keystreamPosition = 16;
+        }
+
         /** Decrypts one complete video packet, including its 128-byte AAD header. */
-        public int decrypt(byte[] header, byte[] payload) throws Exception {
+        public synchronized int decrypt(byte[] header, byte[] payload) throws Exception {
             if (!isChaCha()) {
                 decrypt(payload, 0, payload.length);
                 return payload.length;
@@ -118,7 +132,7 @@ public final class MediaKeys {
             return count;
         }
 
-        public void decrypt(byte[] data, int offset, int length) throws Exception {
+        public synchronized void decrypt(byte[] data, int offset, int length) throws Exception {
             if (isChaCha()) {
                 throw new IllegalStateException("AirPlay 2 video decryption requires its packet header");
             }

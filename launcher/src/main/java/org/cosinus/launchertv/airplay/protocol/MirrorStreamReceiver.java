@@ -146,6 +146,9 @@ final class MirrorStreamReceiver {
     }
 
     private void receiveConnection(Socket socket) throws Exception {
+        // The sender starts a fresh encrypted stream after a TCP reconnect;
+        // HAP frame counters are per stream, not per SETUP session.
+        decryptor.reset();
         DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(socket.getInputStream(), 256 * 1024));
         byte[] header = new byte[HEADER_SIZE];
         long lastReport = System.currentTimeMillis();
@@ -256,43 +259,70 @@ final class MirrorStreamReceiver {
     }
 
     private void handleParameterSets(byte[] header, byte[] payload, int payloadOption) {
-        if (payload.length < 11) {
+        byte[] configuration = stripAvcConfigurationFourCc(payload);
+        if (configuration.length < 11) {
             ReceiverLog.d(TAG, "Parameter packet without payload, option 0x" + Integer.toHexString(payloadOption));
             return;
         }
-        if ((payload[0] & 0xFF) != 1 || (payload[5] & 0x1F) != 1) {
+        if ((configuration[0] & 0xFF) != 1 || (configuration[5] & 0x1F) < 1) {
             ReceiverLog.w(TAG, "Unsupported AVC configuration record");
             return;
         }
-        // avcC layout: version, profile, compatibility, level, length size, SPS count, SPS length, SPS,
-        // PPS count, PPS length, PPS.
-        int spsLength = ((payload[6] & 0xFF) << 8) | (payload[7] & 0xFF);
-        if (8 + spsLength + 3 > payload.length) {
-            ReceiverLog.w(TAG, "Malformed SPS/PPS packet");
+        // avcC layout: version, profile, compatibility, level, length size, SPS count,
+        // then one or more length-prefixed SPS records followed by PPS records.
+        int offset = 6;
+        int spsCount = configuration[5] & 0x1F;
+        byte[] sps = null;
+        for (int index = 0; index < spsCount; index++) {
+            if (offset + 2 > configuration.length) {
+                ReceiverLog.w(TAG, "Malformed SPS/PPS packet");
+                return;
+            }
+            int length = ((configuration[offset] & 0xFF) << 8) | (configuration[offset + 1] & 0xFF);
+            offset += 2;
+            if (length <= 0 || offset + length > configuration.length) {
+                ReceiverLog.w(TAG, "Malformed SPS in parameter packet");
+                return;
+            }
+            if (sps == null) {
+                sps = copyBytes(configuration, offset, length);
+            }
+            offset += length;
+        }
+        if (sps == null || offset >= configuration.length) {
+            ReceiverLog.w(TAG, "AVC configuration has no SPS/PPS");
             return;
         }
-        byte[] sps = new byte[spsLength];
-        System.arraycopy(payload, 8, sps, 0, spsLength);
-        int ppsOffset = 8 + spsLength + 1;
-        if ((payload[ppsOffset - 1] & 0xFF) != 1 || ppsOffset + 2 > payload.length) {
-            ReceiverLog.w(TAG, "AVC configuration has no single PPS");
+        int ppsCount = configuration[offset++] & 0xFF;
+        if (ppsCount < 1) {
+            ReceiverLog.w(TAG, "AVC configuration has no PPS");
             return;
         }
-        int ppsLength = ((payload[ppsOffset] & 0xFF) << 8) | (payload[ppsOffset + 1] & 0xFF);
-        if (ppsOffset + 2 + ppsLength > payload.length) {
-            ReceiverLog.w(TAG, "Malformed PPS in parameter packet");
-            return;
+        byte[] pps = null;
+        for (int index = 0; index < ppsCount; index++) {
+            if (offset + 2 > configuration.length) {
+                ReceiverLog.w(TAG, "Malformed PPS in parameter packet");
+                return;
+            }
+            int length = ((configuration[offset] & 0xFF) << 8) | (configuration[offset + 1] & 0xFF);
+            offset += 2;
+            if (length <= 0 || offset + length > configuration.length) {
+                ReceiverLog.w(TAG, "Malformed PPS in parameter packet");
+                return;
+            }
+            if (pps == null) {
+                pps = copyBytes(configuration, offset, length);
+            }
+            offset += length;
         }
-        byte[] pps = new byte[ppsLength];
-        System.arraycopy(payload, ppsOffset + 2, pps, 0, ppsLength);
-        int recordEnd = ppsOffset + 2 + ppsLength;
-        if (payload.length > recordEnd) {
-            int remaining = payload.length - recordEnd;
+        int recordEnd = offset;
+        if (configuration.length > recordEnd) {
+            int remaining = configuration.length - recordEnd;
             boolean appleTrailer = remaining == 4
-                    && payload[recordEnd] == 0x02
-                    && payload[recordEnd + 1] == 0x00
-                    && payload[recordEnd + 2] == 0x00
-                    && payload[recordEnd + 3] == 0x00;
+                    && configuration[recordEnd] == 0x02
+                    && configuration[recordEnd + 1] == 0x00
+                    && configuration[recordEnd + 2] == 0x00
+                    && configuration[recordEnd + 3] == 0x00;
             if (!appleTrailer) {
                 ReceiverLog.w(TAG, "Ignoring " + remaining + " unexpected AVC configuration bytes");
             }
@@ -302,7 +332,7 @@ final class MirrorStreamReceiver {
         int height = (int) Float.intBitsToFloat(readIntLittleEndian(header, 60));
         int sourceWidth = (int) Float.intBitsToFloat(readIntLittleEndian(header, 40));
         int sourceHeight = (int) Float.intBitsToFloat(readIntLittleEndian(header, 44));
-        ReceiverLog.i(TAG, "H.264 profile " + (payload[1] & 0xFF) + " level " + (payload[3] & 0xFF)
+        ReceiverLog.i(TAG, "H.264 profile " + (configuration[1] & 0xFF) + " level " + (configuration[3] & 0xFF)
                 + ", picture " + width + "x" + height + ", source " + sourceWidth + "x" + sourceHeight
                 + ", option 0x" + Integer.toHexString(payloadOption));
         sequenceParameterSet = sps;
@@ -310,6 +340,17 @@ final class MirrorStreamReceiver {
         videoWidth = width;
         videoHeight = height;
         listener.onVideoParameters(sps, pps, width, height);
+    }
+
+    /** Modern HAP screen packets prefix the avcC record with a four-character codec marker. */
+    private static byte[] stripAvcConfigurationFourCc(byte[] payload) {
+        for (int offset = 0; offset + 8 <= payload.length && offset < 32; offset++) {
+            if (payload[offset] == 'a' && payload[offset + 1] == 'v'
+                    && payload[offset + 2] == 'c' && payload[offset + 3] == 'C') {
+                return copyBytes(payload, offset + 4, payload.length - offset - 4);
+            }
+        }
+        return payload;
     }
 
     private static int readIntLittleEndian(byte[] data, int offset) {

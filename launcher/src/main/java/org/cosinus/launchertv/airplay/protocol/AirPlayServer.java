@@ -355,6 +355,7 @@ public final class AirPlayServer {
         BufferedAudioStreamReceiver bufferedAudioReceiver;
         MediaDataControlReceiver mediaDataControlReceiver;
         MediaRemoteDataStreamReceiver mediaRemoteDataStreamReceiver;
+        AirPlayKeepAliveReceiver keepAliveReceiver;
         long mirrorStreamId;
         long mediaRemoteStreamId;
         long audioStreamId;
@@ -628,6 +629,10 @@ public final class AirPlayServer {
             }
             stopMediaDataControl();
             stopMediaRemoteDataStream();
+            if (keepAliveReceiver != null) {
+                keepAliveReceiver.stop();
+                keepAliveReceiver = null;
+            }
             mediaRemoteStreamId = 0;
             if (audioReceiver == null && bufferedAudioReceiver == null) {
                 audioUsesStreamConnections = false;
@@ -679,6 +684,11 @@ public final class AirPlayServer {
                 // ask the receiver to show its PIN. This receiver uses the fixed
                 // development PIN 3939, so the request is intentionally a no-op.
                 ReceiverLog.i(TAG, "AirPlay pair-pin-start acknowledged");
+            } else if (method.equals("POST") && path.equals("/auth-setup")) {
+                // AirPlay 2 senders may probe the optional MFi-SAP step before
+                // HAP SETUP. The receiver does not require MFi certificates;
+                // acknowledging the request keeps the normal HAP session alive.
+                response.body("application/octet-stream", new byte[0]);
             } else if (method.equals("POST") && path.equals("/pair-verify")) {
                 if (isHapTlv(request)) {
                     response.body("application/pairing+tlv8", hapPairing.handlePairVerify(request.body));
@@ -1846,6 +1856,9 @@ public final class AirPlayServer {
             if (!(streams instanceof List)) {
                 // Native AirPlay 2 sends a session SETUP before the stream SETUP.
                 reply.put("eventPort", (long) eventPort());
+                if (Boolean.TRUE.equals(body.get("keepAliveLowPower"))) {
+                    startKeepAlive(reply);
+                }
                 if (Boolean.TRUE.equals(body.get("combinedGetInfoWithControlSetup"))) {
                     // Modern iOS/macOS clients request the ordinary receiver info in
                     // the control SETUP response instead of issuing a second /info.
@@ -1877,6 +1890,12 @@ public final class AirPlayServer {
                     Map<String, Object> stream = (Map<String, Object>) item;
                     long type = longValue(stream.get("type"));
                     Map<String, Object> replyStream = new LinkedHashMap<>();
+                    if (stream.get("streamConnectionID") != null) {
+                        // Modern senders correlate the returned descriptor with
+                        // this unsigned connection identifier, especially for
+                        // HAP screen and audio streams.
+                        replyStream.put("streamConnectionID", stream.get("streamConnectionID"));
+                    }
                     if (type == 130) {
                         // AirPlay 2 remote control uses a dedicated encrypted
                         // MediaRemote data channel.  It is negotiated before
@@ -2043,6 +2062,14 @@ public final class AirPlayServer {
                 reply.put("streams", replyStreams);
             }
             response.body("application/x-apple-binary-plist", BinaryPropertyList.write(reply));
+        }
+
+        private void startKeepAlive(Map<String, Object> reply) throws IOException {
+            if (keepAliveReceiver == null) {
+                keepAliveReceiver = new AirPlayKeepAliveReceiver(socket.getInetAddress());
+                keepAliveReceiver.start();
+            }
+            reply.put("keepAlivePort", (long) keepAliveReceiver.port());
         }
 
         /** Descriptors returned by AirPlay 2 POST /feedback. */
@@ -2465,6 +2492,10 @@ public final class AirPlayServer {
                 if (audioReceiver == null && bufferedAudioReceiver == null && mirrorReceiver == null
                         && mediaRemoteDataStreamReceiver == null) {
                     closeEventSocket();
+                    if (keepAliveReceiver != null) {
+                        keepAliveReceiver.stop();
+                        keepAliveReceiver = null;
+                    }
                     recorded = false;
                 }
             }
