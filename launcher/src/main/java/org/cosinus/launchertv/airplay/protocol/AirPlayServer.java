@@ -49,10 +49,41 @@ public final class AirPlayServer {
     private volatile boolean running;
     private final List<Connection> connections = new ArrayList<>();
     private Connection streamingConnection;
+    /** Legacy PIN pairing deliberately survives the short /pair-pin-start connection. */
+    private final Object legacyPinLock = new Object();
+    private LegacyPinPairing legacyPinPairing;
     /** At most one audio stream may feed the speaker, whichever connection set it up. */
     private AudioStreamReceiver activeAudioReceiver;
     /** Separate from the server lock, which is taken before connection locks; this one is taken after. */
     private final Object audioLock = new Object();
+
+    private void beginLegacyPinPairing() {
+        synchronized (legacyPinLock) {
+            legacyPinPairing = new LegacyPinPairing("3939",
+                    LegacyPairing.publicKeyForSeed(configuration.identitySeed));
+        }
+    }
+
+    private LegacyPinPairing.Result handleLegacyPinPairing(Map<String, Object> plist) {
+        synchronized (legacyPinLock) {
+            if (legacyPinPairing == null) {
+                // Some managed clients skip /pair-pin-start and send the first
+                // SRP plist directly; prime a session for that dialect too.
+                legacyPinPairing = new LegacyPinPairing("3939",
+                        LegacyPairing.publicKeyForSeed(configuration.identitySeed));
+            }
+            LegacyPinPairing.Result result = legacyPinPairing.handle(plist);
+            if (result.failed) {
+                legacyPinPairing = null;
+            } else if (result.complete) {
+                // The public identity is already stable in ReceiverSettings;
+                // keep the completed marker only as an audit state and discard
+                // the SRP material so a later pairing starts fresh.
+                legacyPinPairing = null;
+            }
+            return result;
+        }
+    }
 
     public AirPlayServer(ReceiverConfiguration configuration, ReceiverListener listener) {
         this(configuration, listener, null);
@@ -327,9 +358,6 @@ public final class AirPlayServer {
         /** Stable RTSP media-session token for this control connection. */
         final String sessionIdentifier = UUID.randomUUID().toString().replace("-", "");
         final LegacyPairing pairing;
-        /** Separate legacy PIN/SRP state machine; it is not the HAP TLV flow. */
-        final LegacyPinPairing pinPairing = new LegacyPinPairing("3939",
-                LegacyPairing.publicKeyForSeed(configuration.identitySeed));
         private Socket eventSocket;
         private OutputStream eventOutput;
         private int eventSequence;
@@ -693,6 +721,7 @@ public final class AirPlayServer {
                 // ask the receiver to show its PIN. This receiver uses the fixed
                 // development PIN 3939. The old AirPlay flow closes this short
                 // bootstrap connection before the plist SRP exchange begins.
+                beginLegacyPinPairing();
                 ReceiverLog.i(TAG, "AirPlay pair-pin-start acknowledged");
                 response.closeAfterSending = true;
             } else if (method.equals("POST") && path.equals("/pair-setup-pin")) {
@@ -700,7 +729,7 @@ public final class AirPlayServer {
                     response.status(400, "Bad Request");
                     response.closeAfterSending = true;
                 } else {
-                    LegacyPinPairing.Result result = pinPairing.handle(
+                    LegacyPinPairing.Result result = handleLegacyPinPairing(
                             BinaryPropertyList.parseDictionary(request.body));
                     if (result.failed || result.response == null) {
                         response.status(470, "Connection Authorization Required");
