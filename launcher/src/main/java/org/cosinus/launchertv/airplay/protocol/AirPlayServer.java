@@ -352,7 +352,7 @@ public final class AirPlayServer {
         boolean audioStreamConnectionsList;
         /** Whether the mirror stream used the list-of-dictionaries layout. */
         boolean mirrorStreamConnectionsList;
-        float audioVolumeDb;
+        float audioVolumeDb = -15.0f;
         NowPlayingInfo nowPlayingInfo;
         boolean announcedClient;
         boolean recorded;
@@ -1409,6 +1409,12 @@ public final class AirPlayServer {
                                         @Override
                                         public void onCommand(int command, Double positionSeconds, Float volume) {
                                             handleMediaRemoteCommand(command, positionSeconds, volume);
+                                        }
+
+                                        @Override
+                                        public float currentVolume() {
+                                            return audioVolumeDb <= -143.9f
+                                                    ? 0.0f : (float) Math.pow(10.0, audioVolumeDb / 20.0);
                                         }
                                     });
                             mediaRemoteDataStreamReceiver.start();

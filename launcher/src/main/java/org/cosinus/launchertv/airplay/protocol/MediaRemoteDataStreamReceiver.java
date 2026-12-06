@@ -30,6 +30,8 @@ final class MediaRemoteDataStreamReceiver {
 
     interface Listener {
         void onCommand(int command, Double positionSeconds, Float volume);
+
+        float currentVolume();
     }
 
     private static final String TAG = "AirPlayMediaRemote";
@@ -225,6 +227,7 @@ final class MediaRemoteDataStreamReceiver {
         ProtoReader reader = new ProtoReader(message);
         int type = -1;
         byte[] sendCommand = null;
+        byte[] getVolume = null;
         byte[] setVolume = null;
         byte[] setState = null;
         while (reader.hasNext()) {
@@ -238,6 +241,8 @@ final class MediaRemoteDataStreamReceiver {
                 sendCommand = field.bytes;
             } else if (field.number == 55 && field.wireType == 2) {
                 setVolume = field.bytes;
+            } else if (field.number == 53 && field.wireType == 2) {
+                getVolume = field.bytes;
             } else if (field.number == 9 && field.wireType == 2) {
                 setState = field.bytes;
             }
@@ -247,6 +252,8 @@ final class MediaRemoteDataStreamReceiver {
             return sendCommandResult();
         } else if (type == 51 && setVolume != null) {
             parseSetVolume(setVolume);
+        } else if (type == 49 && getVolume != null) {
+            return volumeResult(listener.currentVolume());
         } else if (type == 4 && setState != null) {
             parseSetState(setState);
         }
@@ -330,6 +337,16 @@ final class MediaRemoteDataStreamReceiver {
         return result.toByteArray();
     }
 
+    private byte[] volumeResult(float currentVolume) {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 50); // GET_VOLUME_RESULT_MESSAGE
+        ByteArrayOutputStream volume = new ByteArrayOutputStream();
+        float normalized = Math.max(0.0f, Math.min(1.0f, currentVolume));
+        writeFixed32Field(volume, 1, Float.floatToIntBits(normalized));
+        writeBytesField(result, 54, volume.toByteArray());
+        return result.toByteArray();
+    }
+
     private byte[] wrapMessage(byte[] message) {
         ByteArrayOutputStream data = new ByteArrayOutputStream();
         writeVarint(data, message.length);
@@ -363,6 +380,14 @@ final class MediaRemoteDataStreamReceiver {
         writeVarint(out, ((long) field << 3) | 2L);
         writeVarint(out, value.length);
         out.write(value, 0, value.length);
+    }
+
+    private static void writeFixed32Field(ByteArrayOutputStream out, int field, int value) {
+        writeVarint(out, ((long) field << 3) | 5L);
+        out.write(value & 0xff);
+        out.write((value >>> 8) & 0xff);
+        out.write((value >>> 16) & 0xff);
+        out.write((value >>> 24) & 0xff);
     }
 
     private static void writeVarint(ByteArrayOutputStream out, long value) {
