@@ -335,7 +335,7 @@ public final class LelinkReceiver {
 			} else if ("/play".equals(path)) {
 				String bodyText = new String(request.body, UTF8).trim();
 				if (bodyText.startsWith("{") && bodyText.endsWith("}")) {
-					handleVideoInfo(request.body);
+					handleVideoInfo(request.body, request.headers);
 					writeResponse(socket, 200, "text/parameters", new byte[0]);
 					return;
 				}
@@ -358,7 +358,7 @@ public final class LelinkReceiver {
 				callback.onPlay(url, urlId, parseSeconds(startPosition), parameterHeaders(values));
 				writeResponse(socket, 200, "text/parameters", new byte[0]);
 			} else if ("/send_videoInfo".equalsIgnoreCase(path)) {
-				handleVideoInfo(request.body);
+				handleVideoInfo(request.body, request.headers);
 				writeResponse(socket, 200, "text/parameters", new byte[0]);
 			} else if ("/stop".equals(path) || "/app_stop_url".equals(path)
 					|| "/close_cast".equals(path)) {
@@ -430,12 +430,14 @@ public final class LelinkReceiver {
 		}
 	}
 
-	private void handleVideoInfo(byte[] body) throws JSONException {
+	private void handleVideoInfo(byte[] body, Map<String, String> requestHeaders) throws JSONException {
 		JSONObject json = new JSONObject(new String(body, UTF8));
 		String url = json.optString("playUrl", json.optString("url", ""));
 		String urlId = json.optString("urlID", json.optString("urlId", json.optString("contentUrlId", "")));
 		long start = json.optLong("mStartPosition", json.optLong("startPosition", 0));
-		callback.onPlay(url, urlId, start, jsonHeaders(json));
+		HashMap<String, String> headers = jsonHeaders(json);
+		mergeRequestHeaders(headers, requestHeaders);
+		callback.onPlay(url, urlId, start, headers);
 	}
 
 	/** Extracts HTTP headers carried by Lelink's JSON URL push. */
@@ -444,7 +446,41 @@ public final class LelinkReceiver {
 		if (raw == null || raw == JSONObject.NULL) {
 			raw = json.opt("headers");
 		}
-		return headerValues(raw);
+		HashMap<String, String> headers = headerValues(raw);
+		for (String name : new String[]{"User-Agent", "Referer", "Cookie", "Origin",
+				"Authorization", "Accept", "Accept-Language", "Range"}) {
+			String value = json.optString(name, "");
+			if (value.length() == 0) {
+				value = json.optString(name.toLowerCase(Locale.US), "");
+			}
+			if (value.length() > 0 && !headers.containsKey(name)) {
+				headers.put(name, value);
+			}
+		}
+		return headers;
+	}
+
+	private static void mergeRequestHeaders(HashMap<String, String> headers,
+			Map<String, String> requestHeaders) {
+		if (requestHeaders == null) {
+			return;
+		}
+		for (String name : new String[]{"user-agent", "referer", "cookie", "origin",
+				"authorization", "accept", "accept-language", "range"}) {
+			String value = requestHeaders.get(name);
+			if (value != null && value.length() > 0 && !containsHeaderIgnoreCase(headers, name)) {
+				headers.put(name, value);
+			}
+		}
+	}
+
+	private static boolean containsHeaderIgnoreCase(Map<String, String> headers, String name) {
+		for (String key : headers.keySet()) {
+			if (name.equalsIgnoreCase(key)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static HashMap<String, String> headerValues(Object raw) throws JSONException {
