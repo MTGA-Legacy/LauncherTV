@@ -369,6 +369,7 @@ final class MediaRemoteDataStreamReceiver {
     private void parseSetState(byte[] data) {
         ProtoReader reader = new ProtoReader(data);
         byte[] nowPlaying = null;
+        byte[] artwork = null;
         int playbackState = -1;
         while (reader.hasNext()) {
             Field field = reader.next();
@@ -377,16 +378,26 @@ final class MediaRemoteDataStreamReceiver {
             }
             if (field.number == 1 && field.wireType == 2) {
                 nowPlaying = field.bytes;
+            } else if (field.number == 3 && field.wireType == 2) {
+                artwork = parsePlaybackQueueArtwork(field.bytes);
             } else if (field.number == 6 && field.wireType == 0) {
                 playbackState = (int) field.varint;
             }
         }
+        NowPlayingInfo updated = nowPlayingInfo;
         if (nowPlaying != null) {
-            NowPlayingInfo updated = parseNowPlayingInfo(nowPlaying);
-            if (updated != null) {
-                nowPlayingInfo = updated;
-                listener.onNowPlaying(updated);
+            updated = parseNowPlayingInfo(nowPlaying);
+        }
+        if (artwork != null && artwork.length > 0) {
+            if (updated == null) {
+                updated = new NowPlayingInfo(null, null, null, 0.0, 0.0,
+                        1.0f, null, null);
             }
+            updated = updated.withArtwork("image/jpeg", artwork);
+        }
+        if (updated != null && updated != nowPlayingInfo) {
+            nowPlayingInfo = updated;
+            listener.onNowPlaying(updated);
         }
         // MRP's SetStateMessage schema defines Playing=1 and Paused=2. Newer
         // senders may use the broader MediaRemote values 3=stopped, 4=interrupted,
@@ -401,6 +412,31 @@ final class MediaRemoteDataStreamReceiver {
             this.playbackState = 3;
             listener.onCommand(4, null, null, null);
         }
+    }
+
+    /** Reads artworkData from PlaybackQueue.contentItems[0]. */
+    private byte[] parsePlaybackQueueArtwork(byte[] queue) {
+        ProtoReader queueReader = new ProtoReader(queue);
+        while (queueReader.hasNext()) {
+            Field queueField = queueReader.next();
+            if (queueField == null) {
+                return null;
+            }
+            if (queueField.number != 2 || queueField.wireType != 2) {
+                continue;
+            }
+            ProtoReader itemReader = new ProtoReader(queueField.bytes);
+            while (itemReader.hasNext()) {
+                Field itemField = itemReader.next();
+                if (itemField == null) {
+                    return null;
+                }
+                if (itemField.number == 3 && itemField.wireType == 2) {
+                    return itemField.bytes;
+                }
+            }
+        }
+        return null;
     }
 
     private void parseSetArtwork(byte[] data) {
