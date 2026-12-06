@@ -47,6 +47,23 @@ final class PtpClockMapper {
         lastSampleLocalNanos = localReceiveNanos;
     }
 
+    /** Updates the mapping with a four-timestamp PTP offset sample. */
+    synchronized void observeOffset(long identity, long offsetNanos, long localSampleNanos) {
+        if (identity == 0) {
+            return;
+        }
+        if (!valid || identity != clockIdentity) {
+            clockIdentity = identity;
+            localOffsetNanos = offsetNanos;
+            valid = true;
+        } else if (Math.abs(offsetNanos - localOffsetNanos) > 1000000L) {
+            localOffsetNanos = offsetNanos;
+        } else {
+            localOffsetNanos += (offsetNanos - localOffsetNanos) / 8;
+        }
+        lastSampleLocalNanos = localSampleNanos;
+    }
+
     synchronized Long toLocalMonotonicNanos(long timelineId, long seconds, long fraction) {
         return toLocalMonotonicNanos(timelineId, seconds, fraction, 32);
     }

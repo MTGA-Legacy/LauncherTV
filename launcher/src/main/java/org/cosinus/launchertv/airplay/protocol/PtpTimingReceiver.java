@@ -1,0 +1,295 @@
+package org.cosinus.launchertv.airplay.protocol;
+
+import java.io.IOException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+
+/**
+ * Optional AirPlay 2 gPTP slave for a single RTSP session. Android applications
+ * commonly cannot bind UDP 319/320; construction therefore fails cleanly and
+ * the caller keeps the RTP 0xD7/NTP timing fallback.
+ */
+final class PtpTimingReceiver {
+
+    private static final String TAG = "PtpTiming";
+    private static final int EVENT_PORT = 319;
+    private static final int GENERAL_PORT = 320;
+    private static final int HEADER_LENGTH = 34;
+    private static final int TWO_STEP_FLAG = 0x0200;
+    private static final int UNICAST_FLAG = 0x0400;
+
+    private final InetAddress expectedPeer;
+    private final long localClockId;
+    private final PtpClockMapper mapper;
+    private final DatagramSocket eventSocket;
+    private final DatagramSocket generalSocket;
+    private volatile boolean running;
+    private Thread eventThread;
+    private Thread generalThread;
+    private final Object sampleLock = new Object();
+    private volatile long masterClockId;
+    private PendingSync pendingSync;
+    private PendingDelay pendingDelay;
+
+    private static final class PendingSync {
+        final int sequence;
+        final long clockId;
+        final long localReceiveNanos;
+        final long correctionNanos;
+
+        PendingSync(int sequence, long clockId, long localReceiveNanos, long correctionNanos) {
+            this.sequence = sequence;
+            this.clockId = clockId;
+            this.localReceiveNanos = localReceiveNanos;
+            this.correctionNanos = correctionNanos;
+        }
+    }
+
+    private static final class PendingDelay {
+        final int sequence;
+        final long clockId;
+        final long remoteSyncNanos;
+        final long localSyncReceiveNanos;
+        final long localDelaySendNanos;
+
+        PendingDelay(int sequence, long clockId, long remoteSyncNanos,
+                long localSyncReceiveNanos, long localDelaySendNanos) {
+            this.sequence = sequence;
+            this.clockId = clockId;
+            this.remoteSyncNanos = remoteSyncNanos;
+            this.localSyncReceiveNanos = localSyncReceiveNanos;
+            this.localDelaySendNanos = localDelaySendNanos;
+        }
+    }
+
+    PtpTimingReceiver(InetAddress expectedPeer, long localClockId, PtpClockMapper mapper)
+            throws IOException {
+        this.expectedPeer = expectedPeer;
+        this.localClockId = localClockId;
+        this.mapper = mapper;
+        DatagramSocket event = null;
+        DatagramSocket general = null;
+        try {
+            event = bind(EVENT_PORT);
+            general = bind(GENERAL_PORT);
+            eventSocket = event;
+            generalSocket = general;
+        } catch (IOException error) {
+            if (event != null) event.close();
+            if (general != null) general.close();
+            throw error;
+        }
+    }
+
+    void start() {
+        running = true;
+        eventThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                receiveEvent();
+            }
+        }, "AirPlayPtpEvent");
+        generalThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                receiveGeneral();
+            }
+        }, "AirPlayPtpGeneral");
+        eventThread.start();
+        generalThread.start();
+        ReceiverLog.i(TAG, "AirPlay 2 gPTP listening on UDP 319/320");
+    }
+
+    void stop() {
+        running = false;
+        eventSocket.close();
+        generalSocket.close();
+        if (eventThread != null) eventThread.interrupt();
+        if (generalThread != null) generalThread.interrupt();
+        synchronized (sampleLock) {
+            pendingSync = null;
+            pendingDelay = null;
+        }
+    }
+
+    private DatagramSocket bind(int port) throws IOException {
+        DatagramSocket socket = new DatagramSocket(null);
+        socket.setReuseAddress(true);
+        socket.bind(new InetSocketAddress(port));
+        socket.setSoTimeout(1000);
+        return socket;
+    }
+
+    private void receiveEvent() {
+        byte[] buffer = new byte[256];
+        while (running) {
+            DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+            try {
+                eventSocket.receive(packet);
+            } catch (java.net.SocketTimeoutException timeout) {
+                continue;
+            } catch (IOException error) {
+                if (running) ReceiverLog.w(TAG, "PTP event receive failed", error);
+                continue;
+            }
+            if (!isPeer(packet) || packet.getLength() < HEADER_LENGTH) continue;
+            int type = buffer[0] & 0x0F;
+            if (type != 0) continue;
+            int length = unsignedShort(buffer, 2);
+            if (length < HEADER_LENGTH || length > packet.getLength()) continue;
+            int sequence = unsignedShort(buffer, 30);
+            long clockId = readLong(buffer, 20);
+            if (masterClockId != 0 && masterClockId != clockId) continue;
+            long localReceive = System.nanoTime();
+            long correction = correctionNanos(buffer);
+            boolean twoStep = (unsignedShort(buffer, 6) & TWO_STEP_FLAG) != 0;
+            if (twoStep) {
+                synchronized (sampleLock) {
+                    pendingSync = new PendingSync(sequence, clockId, localReceive, correction);
+                }
+            } else if (length >= 44) {
+                long remoteTime = readTimestamp(buffer, 34) + correction;
+                mapper.observe(clockId, remoteTime, localReceive);
+            }
+        }
+    }
+
+    private void receiveGeneral() {
+        byte[] buffer = new byte[512];
+        while (running) {
+            DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+            try {
+                generalSocket.receive(packet);
+            } catch (java.net.SocketTimeoutException timeout) {
+                continue;
+            } catch (IOException error) {
+                if (running) ReceiverLog.w(TAG, "PTP general receive failed", error);
+                continue;
+            }
+            if (!isPeer(packet) || packet.getLength() < HEADER_LENGTH) continue;
+            int length = unsignedShort(buffer, 2);
+            if (length < HEADER_LENGTH || length > packet.getLength()) continue;
+            int type = buffer[0] & 0x0F;
+            if (type == 0x0B && length >= 61) {
+                masterClockId = readLong(buffer, 53);
+            } else if (type == 8 && length >= 44) {
+                receiveFollowUp(buffer);
+            } else if (type == 9 && length >= 54) {
+                receiveDelayResponse(buffer);
+            }
+        }
+    }
+
+    private void receiveFollowUp(byte[] packet) {
+        int sequence = unsignedShort(packet, 30);
+        PendingSync sync;
+        synchronized (sampleLock) {
+            sync = pendingSync != null && pendingSync.sequence == sequence ? pendingSync : null;
+            pendingSync = null;
+        }
+        if (sync == null) return;
+        long remoteTime = readTimestamp(packet, 34) + sync.correctionNanos;
+        mapper.observe(sync.clockId, remoteTime, sync.localReceiveNanos);
+        long localDelaySend = System.nanoTime();
+        synchronized (sampleLock) {
+            pendingDelay = new PendingDelay(sequence, sync.clockId, remoteTime,
+                    sync.localReceiveNanos, localDelaySend);
+        }
+        sendDelayRequest(sequence);
+    }
+
+    private void receiveDelayResponse(byte[] packet) {
+        int sequence = unsignedShort(packet, 30);
+        PendingDelay delay;
+        synchronized (sampleLock) {
+            delay = pendingDelay != null && pendingDelay.sequence == sequence ? pendingDelay : null;
+            pendingDelay = null;
+        }
+        if (delay == null) return;
+        long remoteReceive = readTimestamp(packet, 34);
+        long localReceive = System.nanoTime();
+        long offset = ((delay.localSyncReceiveNanos - delay.remoteSyncNanos)
+                + (delay.localDelaySendNanos - remoteReceive)) / 2L;
+        mapper.observeOffset(delay.clockId, offset, localReceive);
+    }
+
+    private void sendDelayRequest(int sequence) {
+        byte[] packet = new byte[44];
+        packet[0] = 0x11;
+        packet[1] = 0x02;
+        writeUnsignedShort(packet, 2, packet.length);
+        writeUnsignedShort(packet, 6, UNICAST_FLAG);
+        writeLong(packet, 20, localClockId);
+        packet[28] = (byte) 0x80;
+        packet[29] = 0x01;
+        writeUnsignedShort(packet, 30, sequence);
+        packet[32] = 0x01;
+        packet[33] = (byte) 0x7F;
+        writeTimestamp(packet, 34, System.currentTimeMillis() * 1000000L);
+        try {
+            eventSocket.send(new DatagramPacket(packet, packet.length, expectedPeer, EVENT_PORT));
+        } catch (IOException error) {
+            if (running) ReceiverLog.d(TAG, "PTP Delay_Req failed");
+        }
+    }
+
+    private boolean isPeer(DatagramPacket packet) {
+        return expectedPeer == null || expectedPeer.equals(packet.getAddress());
+    }
+
+    private static int unsignedShort(byte[] data, int offset) {
+        return ((data[offset] & 0xFF) << 8) | (data[offset + 1] & 0xFF);
+    }
+
+    private static long correctionNanos(byte[] data) {
+        long scaled = readLong(data, 8);
+        return scaled / 65536L;
+    }
+
+    private static long readTimestamp(byte[] data, int offset) {
+        long seconds = 0;
+        for (int i = 0; i < 6; i++) {
+            seconds = (seconds << 8) | (data[offset + i] & 0xFFL);
+        }
+        long nanos = ((data[offset + 6] & 0xFFL) << 24)
+                | ((data[offset + 7] & 0xFFL) << 16)
+                | ((data[offset + 8] & 0xFFL) << 8)
+                | (data[offset + 9] & 0xFFL);
+        return seconds * 1000000000L + nanos;
+    }
+
+    private static void writeTimestamp(byte[] data, int offset, long nanos) {
+        long seconds = nanos / 1000000000L;
+        long fraction = nanos % 1000000000L;
+        for (int i = 5; i >= 0; i--) {
+            data[offset + i] = (byte) seconds;
+            seconds >>>= 8;
+        }
+        data[offset + 6] = (byte) (fraction >>> 24);
+        data[offset + 7] = (byte) (fraction >>> 16);
+        data[offset + 8] = (byte) (fraction >>> 8);
+        data[offset + 9] = (byte) fraction;
+    }
+
+    private static long readLong(byte[] data, int offset) {
+        long value = 0;
+        for (int i = 0; i < 8; i++) {
+            value = (value << 8) | (data[offset + i] & 0xFFL);
+        }
+        return value;
+    }
+
+    private static void writeUnsignedShort(byte[] data, int offset, int value) {
+        data[offset] = (byte) (value >>> 8);
+        data[offset + 1] = (byte) value;
+    }
+
+    private static void writeLong(byte[] data, int offset, long value) {
+        for (int i = 7; i >= 0; i--) {
+            data[offset + i] = (byte) value;
+            value >>>= 8;
+        }
+    }
+}

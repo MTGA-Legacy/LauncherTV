@@ -335,6 +335,7 @@ public final class AirPlayServer {
         byte[] sessionKey;
         byte[] audioInitializationVector;
         TimingClient timingClient;
+        PtpTimingReceiver ptpTimingReceiver;
         MirrorStreamReceiver mirrorReceiver;
         AudioStreamReceiver audioReceiver;
         BufferedAudioStreamReceiver bufferedAudioReceiver;
@@ -544,6 +545,10 @@ public final class AirPlayServer {
             if (timingClient != null) {
                 timingClient.stop();
                 timingClient = null;
+            }
+            if (ptpTimingReceiver != null) {
+                ptpTimingReceiver.stop();
+                ptpTimingReceiver = null;
             }
             return any;
         }
@@ -1188,6 +1193,18 @@ public final class AirPlayServer {
             Map<String, Object> reply = new LinkedHashMap<>();
             String timingProtocol = stringValue(body.get("timingProtocol"), "");
             ptpSession = "PTP".equalsIgnoreCase(timingProtocol);
+            if (ptpSession && ptpTimingReceiver == null) {
+                try {
+                    ptpTimingReceiver = new PtpTimingReceiver(socket.getInetAddress(), clockIdentifier(),
+                            ptpClockMapper);
+                    ptpTimingReceiver.start();
+                } catch (IOException error) {
+                    // Android API 19 applications normally cannot bind ports
+                    // below 1024. Keep the RTP 0xD7 fallback in that case.
+                    ReceiverLog.i(TAG, "AirPlay gPTP unavailable; using RTP timing fallback: "
+                            + error.getMessage());
+                }
+            }
             if (ptpSession) {
                 // These headers are supplied by the RTSP connection loop from the
                 // receiver's monotonic clock; they are not a shared PTP timestamp.
