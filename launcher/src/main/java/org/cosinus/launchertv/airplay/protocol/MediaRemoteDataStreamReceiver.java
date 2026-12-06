@@ -813,7 +813,9 @@ final class MediaRemoteDataStreamReceiver {
         writeVarintField(descriptor, 37, 3); // volumeCapabilities.Both
         writeVarintField(descriptor, 39, 1); // supportsHAP
         writeVarintField(descriptor, 59, 1); // isClusterLeader
-        writeBytesField(result, 69, descriptor.toByteArray());
+        ByteArrayOutputStream update = new ByteArrayOutputStream();
+        writeBytesField(update, 1, descriptor.toByteArray()); // outputDevices[0]
+        writeBytesField(result, 69, update.toByteArray());
         writeStringField(result, 85, receiverIdentifier);
         return result.toByteArray();
     }
