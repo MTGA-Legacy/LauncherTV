@@ -1420,7 +1420,10 @@ public final class AirPlayServer {
                             mediaRemoteDataStreamReceiver.start();
                         }
                         replyStream.put("type", 130L);
-                        mediaRemoteStreamId = streamId(stream.get("streamID"));
+                        Object requestedStreamId = stream.get("streamID");
+                        mediaRemoteStreamId = requestedStreamId instanceof Number
+                                && ((Number) requestedStreamId).longValue() != 0L
+                                ? ((Number) requestedStreamId).longValue() : 1L;
                         replyStream.put("streamID", mediaRemoteStreamId);
                         replyStream.put("dataPort", (long) mediaRemoteDataStreamReceiver.port());
                         ReceiverLog.i(TAG, "MediaRemote stream on port "
