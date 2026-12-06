@@ -170,7 +170,6 @@ public final class AirPlayServer {
             synchronized (owner) {
                 sendEventInfo(out, owner);
             }
-            boolean eventStateSent = false;
             while (running && owner.ownsEventSocket(socket)) {
                 ControlMessage request = ControlMessage.read(in);
                 if (request == null) {
@@ -179,10 +178,6 @@ public final class AirPlayServer {
                 // The peer's reply to our unsolicited updateInfo request is a
                 // response line, not another event command.
                 if (request.method.startsWith("RTSP/") || request.method.startsWith("HTTP/")) {
-                    if (!eventStateSent) {
-                        owner.sendEventState();
-                        eventStateSent = true;
-                    }
                     continue;
                 }
                 ReceiverLog.i(TAG, "AirPlay event " + request.method + " " + request.path);
@@ -248,6 +243,17 @@ public final class AirPlayServer {
         }
         if (current != null) {
             current.sendEventCommand("forceKeyFrame");
+        }
+    }
+
+    /** Sends a MediaRemote command back to the AirPlay sender from a TV control. */
+    public void sendMediaRemoteCommand(int commandNumber) {
+        Connection current;
+        synchronized (this) {
+            current = streamingConnection;
+        }
+        if (current != null) {
+            current.sendMediaRemoteCommand(commandNumber);
         }
     }
 
@@ -496,18 +502,11 @@ public final class AirPlayServer {
 
         /** Requests a fresh IDR frame after the display surface is recreated. */
         synchronized void sendEventCommand(String type) {
-            sendEventCommand(type, null);
-        }
-
-        synchronized void sendEventCommand(String type, Map<String, Object> params) {
             if (eventOutput == null || eventSocket == null || closed) {
                 return;
             }
             Map<String, Object> command = new LinkedHashMap<>();
             command.put("type", type);
-            if (params != null) {
-                command.put("params", params);
-            }
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("CSeq", Integer.toString(eventSequence++));
             headers.put("Content-Type", "application/x-apple-binary-plist");
@@ -520,43 +519,24 @@ public final class AirPlayServer {
             }
         }
 
-        /** Sends the minimal MediaRemote capability and state snapshot after event setup. */
-        synchronized void sendEventState() {
-            List<Object> commands = new ArrayList<>();
-            int[] commandIds = new int[]{0, 1, 2, 3, 4, 5, 24};
-            for (int commandId : commandIds) {
-                Map<String, Object> command = new LinkedHashMap<>();
-                command.put("kCommandInfoCommandKey", (long) commandId);
-                command.put("kCommandInfoEnabledKey", Boolean.TRUE);
-                commands.add(BinaryPropertyList.write(command));
+        /** Sends a receiver initiated AirPlay 2 MediaRemote command to the sender. */
+        synchronized void sendMediaRemoteCommand(int commandNumber) {
+            if (eventOutput == null || eventSocket == null || closed) {
+                ReceiverLog.d(TAG, "AirPlay remote command dropped without event channel: " + commandNumber);
+                return;
             }
-            Map<String, Object> supported = new LinkedHashMap<>();
-            supported.put("mrSupportedCommandsFromSender", commands);
-            sendEventCommand("updateMRSupportedCommands", supported);
-
-            Map<String, Object> state = new LinkedHashMap<>();
-            NowPlayingInfo info = nowPlayingInfo;
-            state.put("mrPlaybackState", info == null ? 3L : info.playbackRate > 0.0f ? 1L : 2L);
-            sendEventCommand("updateMRPlaybackState", state);
-
-            if (info != null) {
-                Map<String, Object> values = new LinkedHashMap<>();
-                if (info.title != null) values.put("kMRMediaRemoteNowPlayingInfoTitle", info.title);
-                if (info.artist != null) values.put("kMRMediaRemoteNowPlayingInfoArtist", info.artist);
-                if (info.album != null) values.put("kMRMediaRemoteNowPlayingInfoAlbum", info.album);
-                if (info.durationSeconds > 0.0) {
-                    values.put("kMRMediaRemoteNowPlayingInfoDuration", info.durationSeconds);
-                }
-                values.put("kMRMediaRemoteNowPlayingInfoElapsedTime", Math.max(0.0, info.elapsedSeconds));
-                values.put("kMRMediaRemoteNowPlayingInfoPlaybackRate", (double) info.playbackRate);
-                if (info.artwork != null && info.artwork.length > 0) {
-                    values.put("kMRMediaRemoteNowPlayingInfoArtworkData", info.artwork);
-                }
-                Map<String, Object> nested = new LinkedHashMap<>();
-                nested.put("type", "npi-text");
-                nested.put("mergePolicy", "replace");
-                nested.put("params", values);
-                sendEventCommand("updateMRNowPlayingInfo", nested);
+            Map<String, Object> command = new LinkedHashMap<>();
+            command.put("type", "sendMediaRemoteCommand");
+            command.put("modernMediaRemoteCommand", (long) commandNumber);
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("CSeq", Integer.toString(eventSequence++));
+            headers.put("Content-Type", "application/x-apple-binary-plist");
+            try {
+                ControlMessage.writeRequest(eventOutput, "POST", "/command", "RTSP/1.0", headers,
+                        BinaryPropertyList.write(command));
+            } catch (IOException error) {
+                ReceiverLog.w(TAG, "AirPlay remote command failed: " + commandNumber, error);
+                closeEventSocket();
             }
         }
 
@@ -1124,6 +1104,18 @@ public final class AirPlayServer {
                     return;
                 }
                 String value = stringValue(command.get("value"), "");
+                Object modernCommand = command.get("modernMediaRemoteCommand");
+                if (modernCommand instanceof Number) {
+                    switch ((int) ((Number) modernCommand).longValue()) {
+                        case 0: value = "play"; break;
+                        case 1: value = "paus"; break;
+                        case 2: value = "plps"; break;
+                        case 3: value = "stop"; break;
+                        case 4: value = "nitm"; break;
+                        case 5: value = "pitm"; break;
+                        default: value = ""; break;
+                    }
+                }
                 boolean nativeAudio = hasNativeAudioStream();
                 if ("play".equals(value)) {
                     if (nativeAudio) {

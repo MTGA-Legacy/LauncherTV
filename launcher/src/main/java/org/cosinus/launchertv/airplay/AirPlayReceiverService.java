@@ -223,6 +223,19 @@ public final class AirPlayReceiverService extends Service implements ReceiverLis
         nowPlayingInfo = null;
     }
 
+    /** Sends a TV remote media command back to the active AirPlay sender. */
+    void sendMediaRemoteCommand(final int commandNumber) {
+        final AirPlayServer current = server;
+        if (current != null && worker != null) {
+            worker.post(new Runnable() {
+                @Override
+                public void run() {
+                    current.sendMediaRemoteCommand(commandNumber);
+                }
+            });
+        }
+    }
+
     // ------------------------------------------------------------------ lifecycle
 
     @Override

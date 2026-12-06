@@ -95,6 +95,28 @@ public final class AirPlayDisplayActivity extends Activity
 			finish();
 			return true;
 		}
+		AirPlayReceiverService service = AirPlayReceiverService.instance();
+		if (service != null) {
+			int command = -1;
+			if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY) {
+				command = 0;
+			} else if (keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+				command = 1;
+			} else if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+					|| keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
+				command = 2;
+			} else if (keyCode == KeyEvent.KEYCODE_MEDIA_STOP) {
+				command = 3;
+			} else if (keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) {
+				command = 4;
+			} else if (keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+				command = 5;
+			}
+			if (command >= 0) {
+				service.sendMediaRemoteCommand(command);
+				return true;
+			}
+		}
 		return super.onKeyDown(keyCode, event);
 	}
 

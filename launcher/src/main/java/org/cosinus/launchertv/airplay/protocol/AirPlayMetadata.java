@@ -129,7 +129,7 @@ public final class AirPlayMetadata {
         float rate = (float) number(first(values, "PlaybackRate", "playbackRate",
                 "kMRMediaRemoteNowPlayingInfoPlaybackRate"),
                 previous == null ? 1.0 : previous.playbackRate);
-        Object playbackState = first(values, "PlaybackState", "playbackState");
+        Object playbackState = first(values, "PlaybackState", "playbackState", "mrPlaybackState");
         if (playbackState instanceof Number) {
             long state = ((Number) playbackState).longValue();
             if (state == 1L) {

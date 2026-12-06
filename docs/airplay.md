@@ -17,7 +17,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 2 HAP 镜像视频 ChaCha20-Poly1305（128 字节视频头作为 AAD、逐帧 nonce）和旧 AES-CTR 兼容路径；
 - AirPlay 2 `updateMRNowPlayingInfo` / `updateMRPlaybackState` 正在播放信息，以及 AirPlay 1 DMAP 标题、艺术家、专辑、封面和 `progress: start/curr/end` RTP 进度；元数据会进入后台服务状态通知；
 - AirPlay 2 type 130 MediaRemote 数据通道：SETUP 返回独立 `dataPort`，使用 `DataStream-Salt` 派生 HAP 帧密钥，解析长度前缀的 MRP protobuf，支持播放、暂停、停止、切换、绝对跳转、15/30 秒快进快退、带 `skipInterval` 的相对跳转和音量命令；未知消息会确认后忽略；
-- AirPlay 2 事件通道在完成 `updateInfo` 握手后，会发送可用的播放控制能力、播放状态和当前媒体信息；下一首/上一首命令会被确认并记录，但当前接收端没有可切换的本地播放队列。
+- AirPlay 2 事件通道在完成 `updateInfo` 握手后保持加密长连接；电视端的媒体播放、暂停、停止、上一首和下一首按键会通过同一通道发送 `modernMediaRemoteCommand` 回发送端。发送端发来的 `updateMRNowPlayingInfo`、`updateMRSupportedCommands` 和 `updateMRPlaybackState` 仍在主控制通道解析。
 - Android `MediaCodec`、`AudioTrack` 硬件/系统解码。
 
 ## API 19 适配
@@ -37,7 +37,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - AirPlay 2 加密事件通道按 RTSP 会话持有并随会话关闭，`play`/`paus` 会控制原生音频播放，`stop` 和 `TEARDOWN` 都会结束当前镜像和音频接收流；`spos` 会清空原生音频旧缓冲，等待发送端随后的 RTP 时间锚点完成跳转，URL 视频仍转发到系统播放器；镜像数据 TCP 连接只接受建立 RTSP 会话的发送端地址；
 - 镜像显示 surface 重建后，接收端会通过 AirPlay 2 事件通道发送 `forceKeyFrame`，请求发送端尽快补发 IDR，缩短解码器恢复时的黑屏时间；事件通道不可用时不影响现有投屏链路；
 - HAP 普通配对的 `/pair-pin-start` 请求会返回成功；当前接收端使用固定 PIN `3939`，不会在电视上弹出动态 PIN 页面；Transient Pairing 仍按 SRP M1–M4 直接切换加密控制通道；
-- AirPlay 2 事件通道建立后会主动发送一次 `updateInfo`，只接受当前 RTSP 会话发送端的连接，并接受发送端后续的事件命令；镜像视频数据端口支持同一会话断线重连；
+- AirPlay 2 事件通道建立后会主动发送一次 `updateInfo`，只接受当前 RTSP 会话发送端的连接；电视端媒体按键可通过 `modernMediaRemoteCommand` 反向控制发送端；镜像视频数据端口支持同一会话断线重连；
 - 镜像 AVCC access unit 会剥离 AUD、SPS、PPS 后再送入 API 19 解码器；发送端在帧内更新参数集时，会先刷新解码器配置再交付视频帧；
 - 原生 AirPlay 音量设置会同步到 `GET_PARAMETER` 查询响应，发送端读取时不会再看到固定的最大音量；
 - 现在播放元数据在连接结束时清理；封面保留为原始 JPEG/PNG 字节，不会阻塞 API 19 的媒体解码线程；
