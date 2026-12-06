@@ -151,7 +151,7 @@ final class PtpTimingReceiver {
                 }
             } else if (length >= 44) {
                 long remoteTime = readTimestamp(buffer, 34) + correction;
-                mapper.observe(clockId, remoteTime, localReceive);
+                mapper.observeOffset(clockId, localReceive - remoteTime, localReceive);
             }
         }
     }
@@ -191,7 +191,6 @@ final class PtpTimingReceiver {
         }
         if (sync == null) return;
         long remoteTime = readTimestamp(packet, 34) + sync.correctionNanos;
-        mapper.observe(sync.clockId, remoteTime, sync.localReceiveNanos);
         long localDelaySend = System.nanoTime();
         synchronized (sampleLock) {
             pendingDelay = new PendingDelay(sequence, sync.clockId, remoteTime,
@@ -227,7 +226,7 @@ final class PtpTimingReceiver {
         writeUnsignedShort(packet, 30, sequence);
         packet[32] = 0x01;
         packet[33] = (byte) 0x7F;
-        writeTimestamp(packet, 34, System.currentTimeMillis() * 1000000L);
+        writeTimestamp(packet, 34, wallClockNanos());
         try {
             eventSocket.send(new DatagramPacket(packet, packet.length, expectedPeer, EVENT_PORT));
         } catch (IOException error) {
@@ -258,6 +257,10 @@ final class PtpTimingReceiver {
                 | ((data[offset + 8] & 0xFFL) << 8)
                 | (data[offset + 9] & 0xFFL);
         return seconds * 1000000000L + nanos;
+    }
+
+    private static long wallClockNanos() {
+        return System.currentTimeMillis() * 1000000L;
     }
 
     private static void writeTimestamp(byte[] data, int offset, long nanos) {

@@ -1754,6 +1754,11 @@ public final class AirPlayServer {
                     timingClient.stop();
                     timingClient = null;
                 }
+                if (audioReceiver == null && bufferedAudioReceiver == null && mirrorReceiver == null
+                        && ptpTimingReceiver != null) {
+                    ptpTimingReceiver.stop();
+                    ptpTimingReceiver = null;
+                }
                 if (audioReceiver == null && bufferedAudioReceiver == null) {
                     audioUsesStreamConnections = false;
                     audioStreamId = 0;
