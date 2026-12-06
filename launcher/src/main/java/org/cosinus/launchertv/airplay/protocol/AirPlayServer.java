@@ -1878,7 +1878,8 @@ public final class AirPlayServer {
                         synchronized (this) {
                             stopMediaRemoteDataStream();
                             mediaRemoteDataStreamReceiver = new MediaRemoteDataStreamReceiver(secret, seed,
-                                    socket.getInetAddress(), new MediaRemoteDataStreamReceiver.Listener() {
+                                    socket.getInetAddress(), configuration.name,
+                                    configuration.displayIdentifier(), new MediaRemoteDataStreamReceiver.Listener() {
                                         @Override
                                         public void onCommand(int command, Double positionSeconds,
                                                 Double skipIntervalSeconds, Float volume) {

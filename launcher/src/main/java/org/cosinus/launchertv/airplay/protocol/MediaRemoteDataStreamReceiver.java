@@ -49,6 +49,9 @@ final class MediaRemoteDataStreamReceiver {
     private final byte[] readKey;
     private final byte[] writeKey;
     private final Listener listener;
+    /** Stable receiver identity advertised to MRP clients. */
+    private final String receiverIdentifier;
+    private final String receiverName;
     private Thread acceptThread;
     private volatile Thread readerThread;
     private volatile Socket socket;
@@ -58,11 +61,15 @@ final class MediaRemoteDataStreamReceiver {
     private int playbackState = 2;
 
     MediaRemoteDataStreamReceiver(byte[] sharedSecret, long seed, InetAddress expectedPeer,
-            Listener listener) throws IOException {
+            String receiverName, String receiverIdentifier, Listener listener) throws IOException {
         if (sharedSecret == null) {
             throw new IllegalArgumentException("MediaRemote requires an HAP shared secret");
         }
         this.expectedPeer = expectedPeer;
+        this.receiverName = receiverName == null || receiverName.length() == 0
+                ? "MTGA LauncherTV" : receiverName;
+        this.receiverIdentifier = receiverIdentifier == null || receiverIdentifier.length() == 0
+                ? UUID.randomUUID().toString().toUpperCase() : receiverIdentifier;
         this.listener = listener;
         byte[][] keys = HapCrypto.mediaRemoteDataStreamKeys(sharedSecret, seed);
         // The sender writes with DataStream-Output and reads DataStream-Input.
@@ -292,10 +299,11 @@ final class MediaRemoteDataStreamReceiver {
             // sender's control surface synchronized with the receiver.
             return stateResult(identifier);
         } else if (type == 15) {
-            // DEVICE_INFO is the first MRP handshake message.  The wire
-            // acknowledgement is an empty reply frame; the existing framing
-            // code emits that when no protobuf reply is returned.
+            // DEVICE_INFO is the first MRP handshake message.  Newer Remote
+            // clients use the nested capabilities to decide which follow-up
+            // messages they can send, so return a real DeviceInfoMessage.
             ReceiverLog.i(TAG, "MediaRemote DEVICE_INFO received");
+            return deviceInfoResult(identifier);
         } else if (type == 16) {
             // CLIENT_UPDATES_CONFIG is a request/response message.  We do not
             // need to subscribe to remote-player updates, but must acknowledge
@@ -519,6 +527,37 @@ final class MediaRemoteDataStreamReceiver {
         writeVarintField(result, 1, 0); // UNKNOWN_MESSAGE / empty acknowledgement
         addIdentifier(result, identifier);
         writeStringField(result, 85, UUID.randomUUID().toString().toUpperCase());
+        return result.toByteArray();
+    }
+
+    /** Encodes the receiver capabilities carried by DEVICE_INFO_MESSAGE. */
+    private byte[] deviceInfoResult(String identifier) {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        writeVarintField(result, 1, 15); // DEVICE_INFO_MESSAGE
+        addIdentifier(result, identifier);
+        writeStringField(result, 85, receiverIdentifier);
+
+        ByteArrayOutputStream info = new ByteArrayOutputStream();
+        writeStringField(info, 1, receiverIdentifier);
+        writeStringField(info, 2, receiverName);
+        writeStringField(info, 3, "Apple TV");
+        writeStringField(info, 4, "Android TV API 19");
+        writeStringField(info, 5, "com.apple.mediaremoted");
+        writeStringField(info, 6, ReceiverConfiguration.SOURCE_VERSION);
+        writeVarintField(info, 7, 1); // protocolVersion
+        writeVarintField(info, 8, 108); // lastSupportedMessageType
+        writeVarintField(info, 9, 1); // supportsSystemPairing
+        writeVarintField(info, 10, 1); // allowsPairing
+        writeVarintField(info, 11, 1); // connected
+        writeStringField(info, 12, "com.apple.TVMusic");
+        writeVarintField(info, 13, 1); // supportsACL
+        writeVarintField(info, 14, 1); // supportsSharedQueue
+        writeVarintField(info, 15, 1); // supportsExtendedMotion
+        writeVarintField(info, 17, 2); // sharedQueueVersion
+        writeStringField(info, 19, receiverIdentifier); // deviceUID
+        writeVarintField(info, 21, 4); // DeviceClass.AppleTV
+        writeVarintField(info, 22, 1); // logicalDeviceCount
+        writeBytesField(result, 20, info.toByteArray()); // DeviceInfoMessage extension
         return result.toByteArray();
     }
 
