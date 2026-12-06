@@ -440,6 +440,11 @@ public final class AirPlayServer {
                             System.nanoTime() / 1000000L - requestReceivedTimestamp);
                     response.headers.put("X-Apple-ProcessingTime", Long.toString(processingTime));
                     response.write(out, request.protocol);
+                    if (request.method.equals("RECORD")) {
+                        // The sender must receive RECORD 200 before the first
+                        // event-channel updateInfo message.
+                        sendEventInfoIfRecorded();
+                    }
                     if (response.closeAfterSending) {
                         break;
                     }
@@ -700,10 +705,6 @@ public final class AirPlayServer {
                 setup(request, response);
             } else if (method.equals("RECORD")) {
                 recorded = true;
-                // The event channel is established before RECORD on current iOS
-                // clients. The first updateInfo must follow RECORD, so notify
-                // the event writer here instead of sending it on TCP connect.
-                sendEventInfoIfRecorded();
                 // Native AirPlay 2 PTP sessions use the receiver's actual
                 // clock mapping; the legacy profile keeps its historical
                 // 250 ms latency announcement.
