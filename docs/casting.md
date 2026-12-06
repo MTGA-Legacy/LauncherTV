@@ -68,6 +68,8 @@ HAP DataStream 密钥和 32 字节数据帧，载荷中的 MRP protobuf 命令�
 暂停、停止、绝对跳转、15/30 秒快进快退、相对跳转和音量回调；`POST /feedback` 会持续返回该端口，便于发送端重连。
 收到 MediaRemote 的停止状态时会释放原生音频、URL 视频和图片会话；播放与暂停状态会同步到当前活动媒体路径。
 type 130 的 `SET_STATE_MESSAGE` 和 `SET_ARTWORK_MESSAGE` 会把标题、艺术家、专辑、进度和封面同步到后台媒体通知。
+连接初始化阶段会确认 `DEVICE_INFO_MESSAGE`、`SET_CONNECTION_STATE_MESSAGE` 和
+`CLIENT_UPDATES_CONFIG_MESSAGE`；发送端请求 `GET_STATE_MESSAGE` 时返回当前 MRP 播放状态和媒体信息。
 事件通道完成初始 `updateInfo` 响应后保持加密长连接。电视端媒体按键会通过该通道发送 `modernMediaRemoteCommand`，可反向控制发送端的播放、暂停、停止、上一首和下一首；发送端的播放状态与元数据仍通过主控制通道上报。
 
 该服务不实现 Miracast，也不修改系统投屏应用。卸载 MTGA LauncherTV 会同时移除其投屏服务。
