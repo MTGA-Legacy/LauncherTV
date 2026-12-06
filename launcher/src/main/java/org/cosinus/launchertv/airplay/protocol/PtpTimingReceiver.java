@@ -14,6 +14,7 @@ import java.net.InetSocketAddress;
 final class PtpTimingReceiver {
 
     private static final String TAG = "PtpTiming";
+    private static final long NANOS_PER_SECOND = 1000000000L;
     private static final int EVENT_PORT = 319;
     private static final int GENERAL_PORT = 320;
     private static final int HEADER_LENGTH = 34;
@@ -33,16 +34,42 @@ final class PtpTimingReceiver {
     private PendingSync pendingSync;
     private PendingDelay pendingDelay;
 
+    /*
+     * PTP timestamps use an epoch based clock while the media pipeline uses
+     * System.nanoTime().  Keep one epoch/monotonic anchor for the lifetime of
+     * the process so the conversion keeps nanosecond resolution instead of
+     * jumping at every millisecond tick of currentTimeMillis().
+     */
+    private static final long WALL_BASE_MONO_NANOS = System.nanoTime();
+    private static final long WALL_BASE_NANOS = System.currentTimeMillis() * NANOS_PER_SECOND;
+
+    private static final class ClockSample {
+        final long monoNanos;
+        final long wallNanos;
+
+        ClockSample(long monoNanos) {
+            this.monoNanos = monoNanos;
+            this.wallNanos = wallNanosAt(monoNanos);
+        }
+
+        static ClockSample now() {
+            return new ClockSample(System.nanoTime());
+        }
+    }
+
     private static final class PendingSync {
         final int sequence;
         final long clockId;
-        final long localReceiveNanos;
+        final long localReceiveMonoNanos;
+        final long localReceiveWallNanos;
         final long correctionNanos;
 
-        PendingSync(int sequence, long clockId, long localReceiveNanos, long correctionNanos) {
+        PendingSync(int sequence, long clockId, long localReceiveMonoNanos,
+                long localReceiveWallNanos, long correctionNanos) {
             this.sequence = sequence;
             this.clockId = clockId;
-            this.localReceiveNanos = localReceiveNanos;
+            this.localReceiveMonoNanos = localReceiveMonoNanos;
+            this.localReceiveWallNanos = localReceiveWallNanos;
             this.correctionNanos = correctionNanos;
         }
     }
@@ -51,16 +78,21 @@ final class PtpTimingReceiver {
         final int sequence;
         final long clockId;
         final long remoteSyncNanos;
-        final long localSyncReceiveNanos;
-        final long localDelaySendNanos;
+        final long localSyncReceiveMonoNanos;
+        final long localSyncReceiveWallNanos;
+        final long localDelaySendMonoNanos;
+        final long localDelaySendWallNanos;
 
         PendingDelay(int sequence, long clockId, long remoteSyncNanos,
-                long localSyncReceiveNanos, long localDelaySendNanos) {
+                long localSyncReceiveMonoNanos, long localSyncReceiveWallNanos,
+                long localDelaySendMonoNanos, long localDelaySendWallNanos) {
             this.sequence = sequence;
             this.clockId = clockId;
             this.remoteSyncNanos = remoteSyncNanos;
-            this.localSyncReceiveNanos = localSyncReceiveNanos;
-            this.localDelaySendNanos = localDelaySendNanos;
+            this.localSyncReceiveMonoNanos = localSyncReceiveMonoNanos;
+            this.localSyncReceiveWallNanos = localSyncReceiveWallNanos;
+            this.localDelaySendMonoNanos = localDelaySendMonoNanos;
+            this.localDelaySendWallNanos = localDelaySendWallNanos;
         }
     }
 
@@ -142,16 +174,17 @@ final class PtpTimingReceiver {
             int sequence = unsignedShort(buffer, 30);
             long clockId = readLong(buffer, 20);
             if (masterClockId != 0 && masterClockId != clockId) continue;
-            long localReceive = System.nanoTime();
+            ClockSample receive = ClockSample.now();
             long correction = correctionNanos(buffer);
             boolean twoStep = (unsignedShort(buffer, 6) & TWO_STEP_FLAG) != 0;
             if (twoStep) {
                 synchronized (sampleLock) {
-                    pendingSync = new PendingSync(sequence, clockId, localReceive, correction);
+                    pendingSync = new PendingSync(sequence, clockId, receive.monoNanos,
+                            receive.wallNanos, correction);
                 }
             } else if (length >= 44) {
                 long remoteTime = readTimestamp(buffer, 34) + correction;
-                mapper.observeOffset(clockId, localReceive - remoteTime, localReceive);
+                mapper.observe(clockId, remoteTime, receive.monoNanos);
             }
         }
     }
@@ -191,12 +224,13 @@ final class PtpTimingReceiver {
         }
         if (sync == null) return;
         long remoteTime = readTimestamp(packet, 34) + sync.correctionNanos;
-        long localDelaySend = System.nanoTime();
+        ClockSample delaySend = ClockSample.now();
         synchronized (sampleLock) {
             pendingDelay = new PendingDelay(sequence, sync.clockId, remoteTime,
-                    sync.localReceiveNanos, localDelaySend);
+                    sync.localReceiveMonoNanos, sync.localReceiveWallNanos,
+                    delaySend.monoNanos, delaySend.wallNanos);
         }
-        sendDelayRequest(sequence);
+        sendDelayRequest(sequence, delaySend.wallNanos);
     }
 
     private void receiveDelayResponse(byte[] packet) {
@@ -207,14 +241,17 @@ final class PtpTimingReceiver {
             pendingDelay = null;
         }
         if (delay == null) return;
-        long remoteReceive = readTimestamp(packet, 34);
-        long localReceive = System.nanoTime();
-        long offset = ((delay.localSyncReceiveNanos - delay.remoteSyncNanos)
-                + (delay.localDelaySendNanos - remoteReceive)) / 2L;
-        mapper.observeOffset(delay.clockId, offset, localReceive);
+        long remoteReceive = readTimestamp(packet, 34) + correctionNanos(packet);
+        ClockSample receive = ClockSample.now();
+        long ptpOffset = ((delay.localSyncReceiveWallNanos - delay.remoteSyncNanos)
+                + (delay.localDelaySendWallNanos - remoteReceive)) / 2L;
+        long localClockOffset = ((delay.localSyncReceiveMonoNanos
+                - delay.localSyncReceiveWallNanos)
+                + (delay.localDelaySendMonoNanos - delay.localDelaySendWallNanos)) / 2L;
+        mapper.observeOffset(delay.clockId, localClockOffset + ptpOffset, receive.monoNanos);
     }
 
-    private void sendDelayRequest(int sequence) {
+    private void sendDelayRequest(int sequence, long localWallNanos) {
         byte[] packet = new byte[44];
         packet[0] = 0x11;
         packet[1] = 0x02;
@@ -226,7 +263,7 @@ final class PtpTimingReceiver {
         writeUnsignedShort(packet, 30, sequence);
         packet[32] = 0x01;
         packet[33] = (byte) 0x7F;
-        writeTimestamp(packet, 34, wallClockNanos());
+        writeTimestamp(packet, 34, localWallNanos);
         try {
             eventSocket.send(new DatagramPacket(packet, packet.length, expectedPeer, EVENT_PORT));
         } catch (IOException error) {
@@ -259,8 +296,8 @@ final class PtpTimingReceiver {
         return seconds * 1000000000L + nanos;
     }
 
-    private static long wallClockNanos() {
-        return System.currentTimeMillis() * 1000000L;
+    private static long wallClockNanosAt(long monoNanos) {
+        return WALL_BASE_NANOS + (monoNanos - WALL_BASE_MONO_NANOS);
     }
 
     private static void writeTimestamp(byte[] data, int offset, long nanos) {
