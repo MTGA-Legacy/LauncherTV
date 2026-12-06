@@ -1100,6 +1100,10 @@ public final class AirPlayServer {
                         stopRemotePlayback();
                     } else if (playbackState == 1 || playbackState == 2 || playbackState == 4) {
                         applyPlaybackRateToActiveMedia(playbackState == 1 ? 1.0f : 0.0f);
+                    } else if (nowPlayingInfo != null) {
+                        // Older senders omit mrPlaybackState and only include
+                        // playbackRate in the now-playing payload.
+                        applyPlaybackRateToActiveMedia(nowPlayingInfo.playbackRate);
                     }
                     return;
                 }
