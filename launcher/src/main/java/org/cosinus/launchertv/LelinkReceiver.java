@@ -88,6 +88,7 @@ public final class LelinkReceiver {
 	private Thread discoveryThread;
 	private volatile boolean mirrorAudioSupported;
 	private volatile InetAddress mirrorPeerAddress;
+	private volatile long mirrorSessionId;
 	private LelinkAudioReceiver mirrorAudioReceiver;
 	private int httpPort;
 	private int raopPort;
@@ -559,11 +560,12 @@ public final class LelinkReceiver {
 					} else {
 						// The separate mirror data socket must belong to the same sender
 						// that negotiated this RTSP session.
-						mirrorPeerAddress = socket.getInetAddress();
+						ensureMirrorSession(socket.getInetAddress());
 						extra += "Transport: RTP/AVP/TCP;unicast;mode=record;server_port=" + mirrorPort + "\r\n";
 					}
 				}
 				if ("ANNOUNCE".equals(request.method)) {
+					beginMirrorSession(socket.getInetAddress());
 					mirrorAudioSupported = false;
 					stopMirrorAudio();
 					mirrorAudioSupported = supportsMirrorAudio(request.body);
@@ -577,7 +579,6 @@ public final class LelinkReceiver {
 					callback.onMirrorConfig(new byte[0], new byte[0], 1920, 1080);
 				}
 				if ("TEARDOWN".equals(request.method)) {
-					mirrorPeerAddress = null;
 					notifyMirrorStopped();
 					break;
 				}
@@ -591,6 +592,7 @@ public final class LelinkReceiver {
 
 	private void handleMirrorData(Socket socket) {
 		byte[] mirrorIv = null;
+		long sessionId = mirrorSessionId;
 		try {
 			InetAddress expectedPeer = mirrorPeerAddress;
 			if (expectedPeer == null || !expectedPeer.equals(socket.getInetAddress())) {
@@ -648,7 +650,7 @@ public final class LelinkReceiver {
 		} catch (IOException exception) {
 			Log.d(TAG, "Lelink mirror data closed");
 		} finally {
-			notifyMirrorStopped();
+			notifyMirrorStopped(sessionId);
 			close(socket);
 		}
 	}
@@ -661,21 +663,28 @@ public final class LelinkReceiver {
 			if (mirrorAudioReceiver != null) {
 				return mirrorAudioReceiver.localPort();
 			}
+			final long sessionId = mirrorSessionId;
 			LelinkAudioReceiver receiver = new LelinkAudioReceiver(clientAddress,
 				new LelinkAudioReceiver.Callback() {
 					@Override
 					public void onAudioStarted() {
-						callback.onMirrorAudioStarted(44100, 480);
+						if (isCurrentMirrorSession(sessionId)) {
+							callback.onMirrorAudioStarted(44100, 480);
+						}
 					}
 
 					@Override
 					public void onAudioFrame(byte[] frame) {
-						callback.onMirrorAudioFrame(frame);
+						if (isCurrentMirrorSession(sessionId)) {
+							callback.onMirrorAudioFrame(frame);
+						}
 					}
 
 					@Override
 					public void onAudioStopped() {
-						callback.onMirrorAudioStopped();
+						if (isCurrentMirrorSession(sessionId)) {
+							callback.onMirrorAudioStopped();
+						}
 					}
 				});
 			mirrorAudioReceiver = receiver;
@@ -697,6 +706,49 @@ public final class LelinkReceiver {
 
 	private void notifyMirrorStopped() {
 		synchronized (this) {
+			mirrorSessionId++;
+			mirrorPeerAddress = null;
+			mirrorAudioSupported = false;
+		}
+		stopMirrorAudio();
+		callback.onMirrorStopped();
+	}
+
+	private void beginMirrorSession(InetAddress peer) {
+		synchronized (this) {
+			mirrorSessionId++;
+			mirrorPeerAddress = peer;
+		}
+		stopMirrorAudio();
+		callback.onMirrorStopped();
+	}
+
+	private void ensureMirrorSession(InetAddress peer) {
+		boolean changed;
+		synchronized (this) {
+			changed = mirrorPeerAddress == null || !mirrorPeerAddress.equals(peer);
+			if (changed) {
+				mirrorSessionId++;
+				mirrorPeerAddress = peer;
+			}
+		}
+		if (changed) {
+			stopMirrorAudio();
+			callback.onMirrorStopped();
+		}
+	}
+
+	private boolean isCurrentMirrorSession(long sessionId) {
+		return sessionId == mirrorSessionId;
+	}
+
+	private void notifyMirrorStopped(long sessionId) {
+		synchronized (this) {
+			if (sessionId != mirrorSessionId) {
+				return;
+			}
+			mirrorSessionId++;
+			mirrorPeerAddress = null;
 			mirrorAudioSupported = false;
 		}
 		stopMirrorAudio();
@@ -827,17 +879,31 @@ public final class LelinkReceiver {
 	private static byte[][] parseConfig(byte[] data, boolean avcc) {
 		try {
 			if (avcc) {
+				if (data.length < 8) {
+					return null;
+				}
 				int offset = 6;
 				int spsCount = data[5] & 0x1f;
-				if (spsCount == 0) {
+				if (spsCount == 0 || offset + 2 > data.length) {
 					return null;
 				}
 				int spsLength = unsignedShort(data, offset);
 				offset += 2;
+				if (spsLength <= 0 || offset + spsLength + 1 > data.length) {
+					return null;
+				}
 				byte[] sps = copy(data, offset, spsLength);
-				offset += spsLength + 1;
+				offset += spsLength;
+				int ppsCount = data[offset++] & 0xff;
+				if (ppsCount == 0 || offset + 2 > data.length) {
+					return null;
+				}
 				int ppsLength = unsignedShort(data, offset);
-				byte[] pps = copy(data, offset + 2, ppsLength);
+				offset += 2;
+				if (ppsLength <= 0 || offset + ppsLength > data.length) {
+					return null;
+				}
+				byte[] pps = copy(data, offset, ppsLength);
 				return new byte[][] {sps, pps};
 			}
 			int offset = 4;
@@ -848,11 +914,21 @@ public final class LelinkReceiver {
 			offset += 2;
 			int spsLength = unsignedShort(data, offset);
 			offset += 2;
+			if (spsLength <= 0 || offset + spsLength + 3 > data.length) {
+				return null;
+			}
 			byte[] sps = copy(data, offset, spsLength);
 			offset += spsLength;
 			int count = data[offset++] & 0xff;
+			if (count == 0 || offset + 2 > data.length) {
+				return null;
+			}
 			int ppsLength = unsignedShort(data, offset);
-			byte[] pps = copy(data, offset + 2, ppsLength);
+			offset += 2;
+			if (ppsLength <= 0 || offset + ppsLength > data.length) {
+				return null;
+			}
+			byte[] pps = copy(data, offset, ppsLength);
 			return count > 0 ? new byte[][] {sps, pps} : null;
 		} catch (RuntimeException exception) {
 			return null;

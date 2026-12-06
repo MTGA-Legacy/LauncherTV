@@ -611,6 +611,9 @@ public class CastReceiverService extends Service {
 		if (!("/apps/" + DIAL_APP_NAME).equals(path)) {
 			return null;
 		}
+		if ("GET".equalsIgnoreCase(method)) {
+			return dialApplicationStatus();
+		}
 		if ("POST".equalsIgnoreCase(method)) {
 			dialAppRunning = true;
 			dialAdditionalData = body == null ? "" : body;
@@ -1692,7 +1695,7 @@ public class CastReceiverService extends Service {
 					}
 				} else if ("UNSUBSCRIBE".equalsIgnoreCase(method)) {
 					response = handleUnsubscribe(headers);
-				} else if (path.startsWith("/apps/" + DIAL_APP_NAME)) {
+				} else if (("/apps/" + DIAL_APP_NAME).equals(path)) {
 					boolean wasRunning = dialAppRunning;
 					String dialBody = handleDial(method, path, body);
 					boolean created = "POST".equalsIgnoreCase(method) && !wasRunning;
