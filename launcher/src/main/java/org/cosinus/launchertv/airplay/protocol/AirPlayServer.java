@@ -367,6 +367,14 @@ public final class AirPlayServer {
         /** Whether the mirror stream used the list-of-dictionaries layout. */
         boolean mirrorStreamConnectionsList;
         float audioVolumeDb = -15.0f;
+        /** Volume before a mute or duck operation; AirPlay sends later changes against this value. */
+        float unmutedVolumeDb = -15.0f;
+        /** Whether the sender currently asks us to mute the media stream. */
+        boolean muted;
+        /** Whether the sender currently asks us to duck the media stream. */
+        boolean ducked;
+        /** Ducking target relative to the normal stream volume, in dB. */
+        float duckVolumeDb = -20.0f;
         NowPlayingInfo nowPlayingInfo;
         /** Sender-declared MediaRemote command numbers; null means not advertised yet. */
         Set<Integer> senderSupportedMediaRemoteCommands;
@@ -1113,6 +1121,34 @@ public final class AirPlayServer {
                     }
                     return;
                 }
+                if ("dvlc".equals(type)) {
+                    handleDynamicVolume(command);
+                    return;
+                }
+                if ("changeRelativeVolume".equals(type)) {
+                    handleRelativeVolume(command);
+                    return;
+                }
+                if ("mute".equals(type)) {
+                    muteAudio();
+                    return;
+                }
+                if ("unmute".equals(type)) {
+                    unmuteAudio();
+                    return;
+                }
+                if ("duckAudio".equals(type)) {
+                    duckAudio(command);
+                    return;
+                }
+                if ("unduckAudio".equals(type)) {
+                    unduckAudio(command);
+                    return;
+                }
+                if ("fadeAudio".equals(type)) {
+                    handleDynamicVolume(command);
+                    return;
+                }
                 if ("updateInfo".equals(type)) {
                     // Display capabilities may be refreshed after RECORD. The
                     // receiver's display is fixed, but the event still needs a
@@ -1222,6 +1258,141 @@ public final class AirPlayServer {
             } catch (RuntimeException error) {
                 ReceiverLog.w(TAG, "Invalid AirPlay MediaRemote command", error);
             }
+        }
+
+        /** Handles the volume update emitted when the sender changes its output volume. */
+        private void handleDynamicVolume(Map<String, Object> command) {
+            Double value = commandNumber(command, "value", "volume", "dB", "db");
+            if (value == null) {
+                ReceiverLog.w(TAG, "AirPlay volume command has no numeric value: " + command.keySet());
+                return;
+            }
+            float db = volumeValueToDb(value.doubleValue());
+            synchronized (this) {
+                unmutedVolumeDb = clampVolumeDb(db);
+                muted = false;
+                audioVolumeDb = effectiveVolumeDb();
+            }
+            listener.onVolume(audioVolumeDb);
+            ReceiverLog.i(TAG, "AirPlay " + command.get("type") + " volume=" + audioVolumeDb + " dB");
+        }
+
+        /** Applies a relative volume change while preserving the current mute/duck state. */
+        private void handleRelativeVolume(Map<String, Object> command) {
+            Double value = commandNumber(command, "value", "volume", "delta", "relativeVolume");
+            if (value == null) {
+                ReceiverLog.w(TAG, "AirPlay relative volume command has no numeric value");
+                return;
+            }
+            synchronized (this) {
+                unmutedVolumeDb = clampVolumeDb(unmutedVolumeDb + value.floatValue());
+                audioVolumeDb = effectiveVolumeDb();
+            }
+            listener.onVolume(audioVolumeDb);
+            ReceiverLog.i(TAG, "AirPlay relative volume=" + value + " -> " + audioVolumeDb + " dB");
+        }
+
+        private void muteAudio() {
+            synchronized (this) {
+                muted = true;
+                audioVolumeDb = -144.0f;
+            }
+            listener.onVolume(audioVolumeDb);
+            ReceiverLog.i(TAG, "AirPlay mute");
+        }
+
+        private void unmuteAudio() {
+            synchronized (this) {
+                muted = false;
+                audioVolumeDb = effectiveVolumeDb();
+            }
+            listener.onVolume(audioVolumeDb);
+            ReceiverLog.i(TAG, "AirPlay unmute volume=" + audioVolumeDb + " dB");
+        }
+
+        /** Applies navigation or assistant ducking as a relative attenuation in dB. */
+        private void duckAudio(Map<String, Object> command) {
+            Double value = commandNumber(command, "volume", "value", "dB", "db");
+            synchronized (this) {
+                if (!ducked) {
+                    ducked = true;
+                    duckVolumeDb = value == null ? -20.0f : duckValueToDb(value.doubleValue());
+                } else if (value != null) {
+                    duckVolumeDb = duckValueToDb(value.doubleValue());
+                }
+                audioVolumeDb = effectiveVolumeDb();
+            }
+            listener.onVolume(audioVolumeDb);
+            ReceiverLog.i(TAG, "AirPlay duck volume=" + audioVolumeDb + " dB durationMs="
+                    + commandNumber(command, "durationMs"));
+        }
+
+        private void unduckAudio(Map<String, Object> command) {
+            synchronized (this) {
+                ducked = false;
+                audioVolumeDb = effectiveVolumeDb();
+            }
+            listener.onVolume(audioVolumeDb);
+            ReceiverLog.i(TAG, "AirPlay unduck volume=" + audioVolumeDb + " dB durationMs="
+                    + commandNumber(command, "durationMs"));
+        }
+
+        private float effectiveVolumeDb() {
+            if (muted) {
+                return -144.0f;
+            }
+            return clampVolumeDb(ducked ? unmutedVolumeDb + duckVolumeDb : unmutedVolumeDb);
+        }
+
+        private float clampVolumeDb(float value) {
+            return Math.max(-144.0f, Math.min(0.0f, value));
+        }
+
+        /** Converts the sender's volume field, accepting either AirPlay dB or linear form. */
+        private float volumeValueToDb(double value) {
+            if (value <= 0.0 || value > 1.0) {
+                return (float) value;
+            }
+            return (float) (20.0 * Math.log10(value));
+        }
+
+        /** Ducking uses dB in current Apple senders, with a linear 0..1 fallback. */
+        private float duckValueToDb(double value) {
+            if (value > 0.0 && value <= 1.0) {
+                return (float) (20.0 * Math.log10(value));
+            }
+            return (float) value;
+        }
+
+        private Double commandNumber(Map<String, Object> command, String... names) {
+            Object value;
+            for (String name : names) {
+                value = command.get(name);
+                if (value instanceof Number) {
+                    return ((Number) value).doubleValue();
+                }
+            }
+            Object params = command.get("params");
+            if (params instanceof Map) {
+                Map<?, ?> values = (Map<?, ?>) params;
+                for (String name : names) {
+                    value = values.get(name);
+                    if (value instanceof Number) {
+                        return ((Number) value).doubleValue();
+                    }
+                }
+                Object nested = values.get("params");
+                if (nested instanceof Map) {
+                    values = (Map<?, ?>) nested;
+                    for (String name : names) {
+                        value = values.get(name);
+                        if (value instanceof Number) {
+                            return ((Number) value).doubleValue();
+                        }
+                    }
+                }
+            }
+            return null;
         }
 
         /** Stores the sender's enabled MediaRemote command numbers from its plist update. */
@@ -2183,6 +2354,8 @@ public final class AirPlayServer {
                 if (value != null) {
                     try {
                         audioVolumeDb = Math.max(-144.0f, Math.min(0.0f, Float.parseFloat(value)));
+                        unmutedVolumeDb = audioVolumeDb;
+                        muted = audioVolumeDb <= -143.9f;
                         listener.onVolume(audioVolumeDb);
                     } catch (NumberFormatException error) {
                         ReceiverLog.w(TAG, "Bad volume parameter: " + text);

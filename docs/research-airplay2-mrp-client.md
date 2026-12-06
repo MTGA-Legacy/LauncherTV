@@ -12,6 +12,12 @@
 - `senderSupportsRelay` 与 `isMultiSelectAirPlay` 出现在原生会话 `SETUP`，会影响
   Apple 设备的远程控制发现；本项目记录这两个标志，但不改变现有媒体链路。
 
+事件通道的音频控制命令与 MRP 数据通道分开。公开的 AirPlay 2 接收端资料列出了
+`dvlc`、`duckAudio`、`unduckAudio`、`mute`、`unmute`、`changeRelativeVolume` 和
+`fadeAudio`；当前实现接受这些命令的顶层参数及一层 `params` 嵌套，把主音量、静音和
+导航播报压低状态合并后交给播放器。`duckAudio` 的 `volume` 同时兼容 Apple 常见的
+dB 值和 0..1 线性值。
+
 ## 本项目实现
 
 `MediaRemoteClient` 使用 API 19 可用的 Java 输入流逐字段读取 protobuf：
@@ -30,6 +36,7 @@ wire 1/5: 跳过固定宽度未知字段
 - [Music Assistant airplay-cli MediaRemote sequence](https://github.com/music-assistant/airplay-cli/blob/main/DESIGN.md)
 - [Shairport Sync AirPlay 2 reverse command discussion](https://github.com/mikebrady/shairport-sync/discussions/2262)
 - [OwnTone MediaRemote interoperability notes](https://github.com/owntone/owntone-server/issues/1348)
+- [Apple Protocols AirPlay reference](https://apple-protocols.dev/reference/airplay)
 
 ## 验证边界
 

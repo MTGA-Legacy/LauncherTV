@@ -22,6 +22,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - type 130 的 `SET_STATE_MESSAGE`/`SET_ARTWORK_MESSAGE` 也会解析标题、艺术家、专辑、时长、进度、播放速率和 JPEG 封面，接入现有后台媒体通知；
 - `SET_STATE_MESSAGE` 还会读取 `PlaybackQueue` 的首个 `ContentItem.artworkData`，兼容把封面随完整播放状态一起发送的客户端；
 - AirPlay 2 事件通道在完成 `updateInfo` 握手后保持加密长连接；电视端的媒体播放、暂停、停止、上一首和下一首按键会通过同一通道发送 `modernMediaRemoteCommand` 回发送端。发送端发来的 `updateMRNowPlayingInfo`、`updateMRSupportedCommands`、`updateMRPlaybackState` 和 `updateMRNowPlayingClient` 在主加密控制通道解析。
+- AirPlay 2 事件通道还处理 Apple 接收端公开的音频控制事件：`dvlc`、`changeRelativeVolume`、`mute`、`unmute`、`duckAudio`、`unduckAudio` 和 `fadeAudio`。音量变化会进入现有 `AudioRenderer`，静音与导航播报压低会保留恢复前的主音量；`durationMs` 当前用于记录协议事件，API 19 播放器采用立即生效的兼容路径。
 - 原生 AirPlay 2 会话 SETUP 中的 `senderSupportsRelay` 与 `isMultiSelectAirPlay` 会被记录，用于兼容 Apple 设备对远程控制发现的能力协商；当前接收端不依赖它们改变已有媒体链路。
 - `updateMRSupportedCommands` 会记录发送端声明的可用遥控命令；电视端反向发送命令时会遵守该能力列表，避免向不支持的发送端发送无效控制。
 - Android `MediaCodec`、`AudioTrack` 硬件/系统解码。
