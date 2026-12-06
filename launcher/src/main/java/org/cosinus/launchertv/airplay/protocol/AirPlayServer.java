@@ -742,7 +742,7 @@ public final class AirPlayServer {
                     byte[] pairingResponse = hapPairing.handlePairSetup(request.body,
                             "4".equals(request.header("X-Apple-HKP")));
                     response.body("application/pairing+tlv8", pairingResponse);
-                    if (hapPairing.consumePairingComplete()) {
+                    if (hapPairing.consumePairingComplete() || hapPairingResponseHasError(pairingResponse)) {
                         clearPairingPin();
                     }
                 } else {
@@ -1200,6 +1200,16 @@ public final class AirPlayServer {
                 return "peer=" + ((Map<?, ?>) value).keySet();
             }
             return "value=" + String.valueOf(value);
+        }
+
+        /** HAP reports a rejected PIN/proof in the TLV8 ERROR field. */
+        private boolean hapPairingResponseHasError(byte[] response) {
+            try {
+                return HapTlv8.decode(response).containsKey(HapTlv8.ERROR);
+            } catch (RuntimeException error) {
+                ReceiverLog.w(TAG, "Unable to inspect HAP pairing response", error);
+                return false;
+            }
         }
 
         private void handleEvent(ControlMessage request) {
