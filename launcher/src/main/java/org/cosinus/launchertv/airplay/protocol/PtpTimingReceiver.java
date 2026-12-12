@@ -37,6 +37,9 @@ final class PtpTimingReceiver {
     private Thread generalThread;
     private final Object sampleLock = new Object();
     private volatile long masterClockId;
+    /** Source port identity announced by the AirPlay sender (clock ID + port). */
+    private final byte[] masterPortIdentity = new byte[10];
+    private volatile boolean masterPortKnown;
     private int signalingSequence;
     private PendingSync pendingSync;
     private PendingDelay pendingDelay;
@@ -227,6 +230,10 @@ final class PtpTimingReceiver {
             int type = buffer[0] & 0x0F;
             if (type == 0x0B && length >= 61) {
                 masterClockId = readLong(buffer, 53);
+                synchronized (masterPortIdentity) {
+                    System.arraycopy(buffer, 20, masterPortIdentity, 0, masterPortIdentity.length);
+                    masterPortKnown = true;
+                }
             } else if (type == 8 && length >= 44) {
                 receiveFollowUp(buffer);
             } else if (type == 9 && length >= 54) {
@@ -255,7 +262,14 @@ final class PtpTimingReceiver {
         writeUnsignedShort(packet, 30, signalingSequence++ & 0xFFFF);
         packet[32] = 0x05;
         packet[33] = (byte) 0x7F;
-        // targetPortIdentity is intentionally zero until the sender announces its identity.
+        // Before the first Announce we use the wildcard identity. Once the sender
+        // has announced its PTP port, target that exact port for stricter peers.
+        synchronized (masterPortIdentity) {
+            if (masterPortKnown) {
+                System.arraycopy(masterPortIdentity, 0, packet, HEADER_LENGTH,
+                        masterPortIdentity.length);
+            }
+        }
         int offset = HEADER_LENGTH + 10;
         writeUnicastRequestTlv(packet, offset, 0xB0, 0);       // Announce
         writeUnicastRequestTlv(packet, offset + 10, 0x00, -3); // Sync

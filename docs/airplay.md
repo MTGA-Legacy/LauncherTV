@@ -68,6 +68,7 @@ AirPlay 接收端基于 [exgota/android-tv-airplay-receiver](https://github.com/
 - PTP 会话会可选尝试接收标准 UDP 319/320 的 Announce、Sync、Follow_Up 和 Delay_Resp，并向发送端 320 端口请求 Announce/Sync/Delay_Resp 的单播传输；标准时间戳按 48 位秒数和 32 位 2^-32 秒小数解析，四时间戳先在 epoch 墙上时钟域计算偏移，再通过进程级墙上/单调时钟锚点转换到媒体时间线。若 API 19 或系统服务拒绝低端口绑定，会记录降级并继续使用 RTP `0xD7`/AirPlay 1 NTP 回退，不改变旧设备启动流程；该可选单会话接收器不能宣称多房间精确同步。
 - gPTP 的 `correctionField` 按有符号 64 位 `2^-16` 纳秒读取，Follow_Up 同时校验 sequenceId 和 source clock identity，避免异常校正或其他时钟包污染当前会话锚点；
 - gPTP 接收器还会针对当前发送端回应双步 `Pdelay_Req`，发送 `Pdelay_Resp` 与 `Pdelay_Resp_Follow_Up`，避免发送端因没有链路延迟应答而把会话标记为不可用；
+- gPTP 单播续租会在收到发送端 Announce 后回填其完整 `targetPortIdentity`，首个请求仍使用通配身份以兼容尚未公布端口的发送端；
 - FairPlay DRM 内容（例如 Netflix、Apple TV+）不能保证工作；
 - Miracast、Chromecast 和 Lelink v2 私有加密协议不属于此实现；Lelink v1 接收端见 `docs/lelink.md`；
 - 实际视频编码和 HLS/音频能力仍取决于电视固件的解码器。
