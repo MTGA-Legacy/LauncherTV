@@ -176,9 +176,16 @@ final class PtpTimingReceiver {
             }
             if (!isPeer(packet) || packet.getLength() < HEADER_LENGTH) continue;
             int type = buffer[0] & 0x0F;
-            if (type != 0) continue;
             int length = unsignedShort(buffer, 2);
             if (length < HEADER_LENGTH || length > packet.getLength()) continue;
+            if (type == 2 && length >= HEADER_LENGTH + 20) {
+                // Some gPTP senders probe peer delay before accepting the timing
+                // relationship. Answer the probe even though media scheduling uses
+                // the sender's Sync/Follow_Up clock samples below.
+                sendPdelayResponse(buffer, packet.getAddress(), ClockSample.now());
+                continue;
+            }
+            if (type != 0) continue;
             int sequence = unsignedShort(buffer, 30);
             long clockId = readLong(buffer, 20);
             if (masterClockId != 0 && masterClockId != clockId) continue;
@@ -288,6 +295,44 @@ final class PtpTimingReceiver {
         if (granted) {
             ReceiverLog.d(TAG, "AirPlay gPTP unicast timing grant received");
         }
+    }
+
+    /** Answers a two-step gPTP Pdelay_Req from the active AirPlay sender. */
+    private void sendPdelayResponse(byte[] request, InetAddress address, ClockSample receive) {
+        int sequence = unsignedShort(request, 30);
+        int length = HEADER_LENGTH + 20;
+        byte[] response = new byte[length];
+        writePtpHeader(response, 3, length, UNICAST_FLAG | TIMESCALE_FLAG | TWO_STEP_FLAG,
+                sequence, 0x00, -3);
+        writeTimestamp(response, HEADER_LENGTH, receive.wallNanos);
+        System.arraycopy(request, 20, response, HEADER_LENGTH + 10, 10);
+        try {
+            eventSocket.send(new DatagramPacket(response, response.length, address, EVENT_PORT));
+
+            ClockSample followUp = ClockSample.now();
+            byte[] follow = new byte[length];
+            writePtpHeader(follow, 0x0A, length, UNICAST_FLAG | TIMESCALE_FLAG,
+                    sequence, 0x00, -3);
+            writeTimestamp(follow, HEADER_LENGTH, followUp.wallNanos);
+            System.arraycopy(request, 20, follow, HEADER_LENGTH + 10, 10);
+            generalSocket.send(new DatagramPacket(follow, follow.length, address, GENERAL_PORT));
+        } catch (IOException error) {
+            if (running) ReceiverLog.d(TAG, "PTP Pdelay response failed");
+        }
+    }
+
+    private void writePtpHeader(byte[] packet, int type, int length, int flags,
+            int sequence, int control, int logInterval) {
+        packet[0] = (byte) (0x10 | (type & 0x0F));
+        packet[1] = 0x02;
+        writeUnsignedShort(packet, 2, length);
+        writeUnsignedShort(packet, 6, flags);
+        writeLong(packet, 20, localClockId);
+        packet[28] = (byte) 0x80;
+        packet[29] = 0x01;
+        writeUnsignedShort(packet, 30, sequence);
+        packet[32] = (byte) control;
+        packet[33] = (byte) logInterval;
     }
 
     private void receiveFollowUp(byte[] packet) {
