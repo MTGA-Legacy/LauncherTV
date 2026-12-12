@@ -10,6 +10,7 @@
 4. **`SETRATEANCHORTIME` 给出播放速率、RTP 时间和网络时间锚点。** openairplay 的媒体层把 `networkTimeSecs` 与 64 位 `networkTimeFrac` 组合成远端 monotonic 纳秒，并记录 `networkTimeTimelineID` 与 `rtpTime`；它的注释说明要把远端 monotonic 时间关联到本地 PTP 时间，不能直接把该值当作本机 `System.nanoTime()`。[openairplay 锚点字段处理](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/session_properties.py#L81-L109)
 5. **字段单位来自公开实现注释，不是官方 AirPlay 规格。** openairplay 将 `networkTimeFrac` 的单位写为 `1/2^64` 秒；tvpipe 的 PTP 时间头则使用毫秒并把毫秒转换为 32.32 秒。这两种表示不能直接互换，必须先还原秒数，再按目标时钟映射。[openairplay 字段](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/session_properties.py#L95-L103)、[tvpipe 固定点转换](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/crates/tvpipe/src/airplay/timing.rs#L18-L55)
 6. **gPTP `correctionField` 必须按有符号数读取。** IEEE 1588 的 `correctionField` 是以 `2^-16` 纳秒为单位的有符号 64 位值；负校正若按无符号数解释，会把一个小的路径校正变成巨大的正偏移。Follow_Up 还必须匹配待处理 Sync 的 sequenceId 和 source clock identity，避免把其他时钟的时间戳套到当前会话。
+7. **单播时序需要 Signaling 请求。** Music Assistant 的 AirPlay 2 PTP 实现会向发送端的 UDP 320 端口发送 `REQUEST_UNICAST_TRANSMISSION` TLV，分别申请 Announce、Sync 和 Delay_Resp；发送端回 Grant 后才会持续把时序报文单播给该接收端。当前实现会在 gPTP 接收器启动及每 30 秒续租一次，并继续接受已有的多播或直接单播报文。
 
 ## 当前实现对照
 

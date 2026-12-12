@@ -20,6 +20,12 @@ final class PtpTimingReceiver {
     private static final int HEADER_LENGTH = 34;
     private static final int TWO_STEP_FLAG = 0x0200;
     private static final int UNICAST_FLAG = 0x0400;
+    private static final int TIMESCALE_FLAG = 0x0008;
+    private static final int SIGNALING_TYPE = 0x0C;
+    private static final int REQUEST_UNICAST_TLV = 0x0004;
+    private static final int GRANT_UNICAST_TLV = 0x0005;
+    private static final long UNICAST_REQUEST_DURATION_SECONDS = 60L;
+    private static final long SIGNALING_INTERVAL_MILLIS = 30000L;
 
     private final InetAddress expectedPeer;
     private final long localClockId;
@@ -31,6 +37,7 @@ final class PtpTimingReceiver {
     private Thread generalThread;
     private final Object sampleLock = new Object();
     private volatile long masterClockId;
+    private int signalingSequence;
     private PendingSync pendingSync;
     private PendingDelay pendingDelay;
 
@@ -131,6 +138,7 @@ final class PtpTimingReceiver {
         }, "AirPlayPtpGeneral");
         eventThread.start();
         generalThread.start();
+        sendUnicastRequests();
         ReceiverLog.i(TAG, "AirPlay 2 gPTP listening on UDP 319/320");
     }
 
@@ -191,7 +199,12 @@ final class PtpTimingReceiver {
 
     private void receiveGeneral() {
         byte[] buffer = new byte[512];
+        long nextSignaling = System.currentTimeMillis() + SIGNALING_INTERVAL_MILLIS;
         while (running) {
+            if (System.currentTimeMillis() >= nextSignaling) {
+                sendUnicastRequests();
+                nextSignaling = System.currentTimeMillis() + SIGNALING_INTERVAL_MILLIS;
+            }
             DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
             try {
                 generalSocket.receive(packet);
@@ -211,7 +224,69 @@ final class PtpTimingReceiver {
                 receiveFollowUp(buffer);
             } else if (type == 9 && length >= 54) {
                 receiveDelayResponse(buffer);
+            } else if (type == SIGNALING_TYPE) {
+                receiveSignaling(buffer, length);
             }
+        }
+    }
+
+    /** Requests the sender's PTP clock to send the session timing unicast. */
+    private synchronized void sendUnicastRequests() {
+        if (!running || expectedPeer == null) {
+            return;
+        }
+        final int tlvCount = 3;
+        final int packetLength = HEADER_LENGTH + 10 + tlvCount * 10;
+        byte[] packet = new byte[packetLength];
+        packet[0] = (byte) (0x10 | SIGNALING_TYPE);
+        packet[1] = 0x02;
+        writeUnsignedShort(packet, 2, packetLength);
+        writeUnsignedShort(packet, 6, UNICAST_FLAG | TIMESCALE_FLAG);
+        writeLong(packet, 20, localClockId);
+        packet[28] = (byte) 0x80;
+        packet[29] = 0x01;
+        writeUnsignedShort(packet, 30, signalingSequence++ & 0xFFFF);
+        packet[32] = 0x05;
+        packet[33] = (byte) 0x7F;
+        // targetPortIdentity is intentionally zero until the sender announces its identity.
+        int offset = HEADER_LENGTH + 10;
+        writeUnicastRequestTlv(packet, offset, 0xB0, 0);       // Announce
+        writeUnicastRequestTlv(packet, offset + 10, 0x00, -3); // Sync
+        writeUnicastRequestTlv(packet, offset + 20, 0x90, 0); // Delay_Resp
+        try {
+            generalSocket.send(new DatagramPacket(packet, packet.length, expectedPeer, GENERAL_PORT));
+            ReceiverLog.d(TAG, "AirPlay gPTP requested unicast Announce/Sync/Delay_Resp");
+        } catch (IOException error) {
+            if (running) ReceiverLog.d(TAG, "PTP unicast request failed");
+        }
+    }
+
+    private static void writeUnicastRequestTlv(byte[] packet, int offset, int messageType,
+            int logInterval) {
+        writeUnsignedShort(packet, offset, REQUEST_UNICAST_TLV);
+        writeUnsignedShort(packet, offset + 2, 6);
+        packet[offset + 4] = (byte) messageType;
+        packet[offset + 5] = (byte) logInterval;
+        writeUnsignedInt(packet, offset + 6, UNICAST_REQUEST_DURATION_SECONDS);
+    }
+
+    /** Logs unicast grants; the sender's subsequent packets are handled normally. */
+    private void receiveSignaling(byte[] packet, int length) {
+        int offset = HEADER_LENGTH + 10;
+        boolean granted = false;
+        while (offset + 4 <= length) {
+            int type = unsignedShort(packet, offset);
+            int tlvLength = unsignedShort(packet, offset + 2);
+            if (tlvLength < 0 || offset + 4 + tlvLength > length) {
+                return;
+            }
+            if (type == GRANT_UNICAST_TLV && tlvLength >= 8) {
+                granted = true;
+            }
+            offset += 4 + tlvLength;
+        }
+        if (granted) {
+            ReceiverLog.d(TAG, "AirPlay gPTP unicast timing grant received");
         }
     }
 
@@ -348,6 +423,13 @@ final class PtpTimingReceiver {
     private static void writeUnsignedShort(byte[] data, int offset, int value) {
         data[offset] = (byte) (value >>> 8);
         data[offset + 1] = (byte) value;
+    }
+
+    private static void writeUnsignedInt(byte[] data, int offset, long value) {
+        data[offset] = (byte) (value >>> 24);
+        data[offset + 1] = (byte) (value >>> 16);
+        data[offset + 2] = (byte) (value >>> 8);
+        data[offset + 3] = (byte) value;
     }
 
     private static void writeLong(byte[] data, int offset, long value) {
