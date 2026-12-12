@@ -181,7 +181,7 @@ final class PtpTimingReceiver {
             int type = buffer[0] & 0x0F;
             int length = unsignedShort(buffer, 2);
             if (length < HEADER_LENGTH || length > packet.getLength()) continue;
-            if (type == 2 && length >= HEADER_LENGTH + 20) {
+            if (type == 2 && length >= HEADER_LENGTH + 10) {
                 // Some gPTP senders probe peer delay before accepting the timing
                 // relationship. Answer the probe even though media scheduling uses
                 // the sender's Sync/Follow_Up clock samples below.

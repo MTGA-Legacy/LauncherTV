@@ -12,7 +12,8 @@
 6. **gPTP `correctionField` 必须按有符号数读取。** IEEE 1588 的 `correctionField` 是以 `2^-16` 纳秒为单位的有符号 64 位值；负校正若按无符号数解释，会把一个小的路径校正变成巨大的正偏移。Follow_Up 还必须匹配待处理 Sync 的 sequenceId 和 source clock identity，避免把其他时钟的时间戳套到当前会话。
 7. **单播时序需要 Signaling 请求。** Music Assistant 的 AirPlay 2 PTP 实现会向发送端的 UDP 320 端口发送 `REQUEST_UNICAST_TRANSMISSION` TLV，分别申请 Announce、Sync 和 Delay_Resp；发送端回 Grant 后才会持续把时序报文单播给该接收端。当前实现会在 gPTP 接收器启动及每 30 秒续租一次，并继续接受已有的多播或直接单播报文。
 8. **Pdelay 是独立的链路可用性探测。** 公开发送端在 gPTP 会话中可能发送 `Pdelay_Req`；接收端应在 319 端口返回 `Pdelay_Resp`，再在 320 端口返回 `Pdelay_Resp_Follow_Up`。这组报文不改变媒体时间映射，但缺失时某些发送端会把链路判为不可用。
-9. **单播 Signaling 的 targetPortIdentity 应跟随 Announce。** 首次请求可以使用全零通配身份；收到发送端的 sourcePortIdentity 后，续租请求应复制这 10 字节身份，避免严格实现忽略目标不明确的请求。
+9. **Pdelay_Req 的标准长度是 44 字节。** 它只有 34 字节 PTP 头和 10 字节 originTimestamp；接收端返回的 `Pdelay_Resp`/`Pdelay_Resp_Follow_Up` 才扩展为 54 字节并附带 requestingPortIdentity。
+10. **单播 Signaling 的 targetPortIdentity 应跟随 Announce。** 首次请求可以使用全零通配身份；收到发送端的 sourcePortIdentity 后，续租请求应复制这 10 字节身份，避免严格实现忽略目标不明确的请求。
 
 ## 当前实现对照
 
