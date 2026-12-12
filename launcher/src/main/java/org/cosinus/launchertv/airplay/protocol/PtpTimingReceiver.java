@@ -26,6 +26,9 @@ final class PtpTimingReceiver {
     private static final int GRANT_UNICAST_TLV = 0x0005;
     private static final long UNICAST_REQUEST_DURATION_SECONDS = 60L;
     private static final long SIGNALING_INTERVAL_MILLIS = 30000L;
+    /** Delay_Req is a clock probe, not a per-Sync acknowledgement. */
+    private static final long DELAY_REQUEST_INTERVAL_NANOS = 1000000000L;
+    private static final long DELAY_REQUEST_TIMEOUT_NANOS = 3000000000L;
 
     private final InetAddress expectedPeer;
     private final long localClockId;
@@ -45,6 +48,7 @@ final class PtpTimingReceiver {
     private int signalingSequence;
     private PendingSync pendingSync;
     private PendingDelay pendingDelay;
+    private long lastDelayRequestMonoNanos;
 
     /*
      * PTP timestamps use an epoch based clock while the media pipeline uses
@@ -156,6 +160,7 @@ final class PtpTimingReceiver {
         synchronized (sampleLock) {
             pendingSync = null;
             pendingDelay = null;
+            lastDelayRequestMonoNanos = 0L;
         }
     }
 
@@ -365,13 +370,33 @@ final class PtpTimingReceiver {
         if (sync == null) return;
         long remoteTime = readTimestamp(packet, 34) + sync.correctionNanos
                 + correctionNanos(packet);
+        // Keep a useful one-way mapping for every Follow_Up. A Delay_Req is
+        // deliberately throttled: the sender's Sync cadence can be 8 Hz while
+        // standard PTP delay probes are roughly 1 Hz.
+        mapper.observeOffset(sync.clockId,
+                sync.localReceiveWallNanos - remoteTime, sync.localReceiveMonoNanos);
         ClockSample delaySend = ClockSample.now();
+        boolean requestDelay = false;
         synchronized (sampleLock) {
-            pendingDelay = new PendingDelay(sequence, sync.clockId, remoteTime,
-                    sync.localReceiveMonoNanos, sync.localReceiveWallNanos,
-                    delaySend.monoNanos, delaySend.wallNanos);
+            if (pendingDelay != null
+                    && delaySend.monoNanos - pendingDelay.localDelaySendMonoNanos
+                    >= DELAY_REQUEST_TIMEOUT_NANOS) {
+                pendingDelay = null;
+            }
+            if (pendingDelay == null
+                    && (lastDelayRequestMonoNanos == 0L
+                    || delaySend.monoNanos - lastDelayRequestMonoNanos
+                    >= DELAY_REQUEST_INTERVAL_NANOS)) {
+                pendingDelay = new PendingDelay(sequence, sync.clockId, remoteTime,
+                        sync.localReceiveMonoNanos, sync.localReceiveWallNanos,
+                        delaySend.monoNanos, delaySend.wallNanos);
+                lastDelayRequestMonoNanos = delaySend.monoNanos;
+                requestDelay = true;
+            }
         }
-        sendDelayRequest(sequence, delaySend.wallNanos);
+        if (requestDelay) {
+            sendDelayRequest(sequence, delaySend.wallNanos);
+        }
     }
 
     private void receiveDelayResponse(byte[] packet) {
@@ -379,7 +404,6 @@ final class PtpTimingReceiver {
         PendingDelay delay;
         synchronized (sampleLock) {
             delay = pendingDelay != null && pendingDelay.sequence == sequence ? pendingDelay : null;
-            pendingDelay = null;
         }
         if (delay == null) return;
         if (readLong(packet, 20) != delay.clockId) {
@@ -387,6 +411,12 @@ final class PtpTimingReceiver {
         }
         if (readLong(packet, 44) != localClockId) {
             return;
+        }
+        synchronized (sampleLock) {
+            if (pendingDelay != delay) {
+                return;
+            }
+            pendingDelay = null;
         }
         long remoteReceive = readTimestamp(packet, 34) + correctionNanos(packet);
         ClockSample receive = ClockSample.now();
