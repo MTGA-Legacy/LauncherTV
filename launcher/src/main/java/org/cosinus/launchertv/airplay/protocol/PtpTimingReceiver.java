@@ -37,6 +37,8 @@ final class PtpTimingReceiver {
     private Thread generalThread;
     private final Object sampleLock = new Object();
     private volatile long masterClockId;
+    /** Source clock identity used by Sync/Follow_Up/Delay_Resp messages. */
+    private volatile long masterSourceClockId;
     /** Source port identity announced by the AirPlay sender (clock ID + port). */
     private final byte[] masterPortIdentity = new byte[10];
     private volatile boolean masterPortKnown;
@@ -191,7 +193,8 @@ final class PtpTimingReceiver {
             if (type != 0) continue;
             int sequence = unsignedShort(buffer, 30);
             long clockId = readLong(buffer, 20);
-            if (masterClockId != 0 && masterClockId != clockId) continue;
+            long expectedClockId = masterSourceClockId != 0 ? masterSourceClockId : masterClockId;
+            if (expectedClockId != 0 && expectedClockId != clockId) continue;
             ClockSample receive = ClockSample.now();
             long correction = correctionNanos(buffer);
             boolean twoStep = (unsignedShort(buffer, 6) & TWO_STEP_FLAG) != 0;
@@ -230,6 +233,7 @@ final class PtpTimingReceiver {
             int type = buffer[0] & 0x0F;
             if (type == 0x0B && length >= 61) {
                 masterClockId = readLong(buffer, 53);
+                masterSourceClockId = readLong(buffer, 20);
                 synchronized (masterPortIdentity) {
                     System.arraycopy(buffer, 20, masterPortIdentity, 0, masterPortIdentity.length);
                     masterPortKnown = true;

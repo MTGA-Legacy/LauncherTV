@@ -14,6 +14,7 @@
 8. **Pdelay 是独立的链路可用性探测。** 公开发送端在 gPTP 会话中可能发送 `Pdelay_Req`；接收端应在 319 端口返回 `Pdelay_Resp`，再在 320 端口返回 `Pdelay_Resp_Follow_Up`。这组报文不改变媒体时间映射，但缺失时某些发送端会把链路判为不可用。
 9. **Pdelay_Req 的标准长度是 44 字节。** 它只有 34 字节 PTP 头和 10 字节 originTimestamp；接收端返回的 `Pdelay_Resp`/`Pdelay_Resp_Follow_Up` 才扩展为 54 字节并附带 requestingPortIdentity。
 10. **单播 Signaling 的 targetPortIdentity 应跟随 Announce。** 首次请求可以使用全零通配身份；收到发送端的 sourcePortIdentity 后，续租请求应复制这 10 字节身份，避免严格实现忽略目标不明确的请求。
+11. **Announce 的两个时钟身份不能混用。** `grandmasterIdentity` 标识选定的时间线，而 PTP 头部的 `sourcePortIdentity.clockIdentity` 标识当前报文发送源；桥接/中继场景中两者可能不同，Sync 校验应优先匹配后者。
 
 ## 当前实现对照
 
