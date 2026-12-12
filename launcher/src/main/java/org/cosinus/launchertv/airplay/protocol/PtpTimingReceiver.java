@@ -217,9 +217,11 @@ final class PtpTimingReceiver {
 
     private void receiveFollowUp(byte[] packet) {
         int sequence = unsignedShort(packet, 30);
+        long packetClockId = readLong(packet, 20);
         PendingSync sync;
         synchronized (sampleLock) {
-            sync = pendingSync != null && pendingSync.sequence == sequence ? pendingSync : null;
+            sync = pendingSync != null && pendingSync.sequence == sequence
+                    && pendingSync.clockId == packetClockId ? pendingSync : null;
             pendingSync = null;
         }
         if (sync == null) return;
@@ -287,7 +289,10 @@ final class PtpTimingReceiver {
     }
 
     private static long correctionNanos(byte[] data) {
-        long scaled = readLong(data, 8);
+        // PTP correctionField is a signed 64-bit value in 2^-16 nanoseconds.
+        // Treating it as unsigned turns a negative correction into a huge positive
+        // offset and makes the subsequent SETRATEANCHORTIME mapping unusable.
+        long scaled = readSignedLong(data, 8);
         return scaled / 65536L;
     }
 
@@ -334,6 +339,10 @@ final class PtpTimingReceiver {
             value = (value << 8) | (data[offset + i] & 0xFFL);
         }
         return value;
+    }
+
+    private static long readSignedLong(byte[] data, int offset) {
+        return readLong(data, offset);
     }
 
     private static void writeUnsignedShort(byte[] data, int offset, int value) {

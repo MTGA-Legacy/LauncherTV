@@ -9,6 +9,7 @@
 3. **AirPlay 2 RTCP PTP announce 是 28 字节 `0xD7` 包。** openairplay 解析出 `senderRtpTimestamp` 位于偏移 4，发送端单调纳秒时钟（大端 64 位）位于偏移 8，`playAtRtpTimestamp` 位于偏移 16，Clock Identity 位于偏移 20。PTP announce 不等同于 AirPlay 1 的 NTP `0xD4` 包。[openairplay RTCP 解析](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/control.py#L44-L85)
 4. **`SETRATEANCHORTIME` 给出播放速率、RTP 时间和网络时间锚点。** openairplay 的媒体层把 `networkTimeSecs` 与 64 位 `networkTimeFrac` 组合成远端 monotonic 纳秒，并记录 `networkTimeTimelineID` 与 `rtpTime`；它的注释说明要把远端 monotonic 时间关联到本地 PTP 时间，不能直接把该值当作本机 `System.nanoTime()`。[openairplay 锚点字段处理](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/session_properties.py#L81-L109)
 5. **字段单位来自公开实现注释，不是官方 AirPlay 规格。** openairplay 将 `networkTimeFrac` 的单位写为 `1/2^64` 秒；tvpipe 的 PTP 时间头则使用毫秒并把毫秒转换为 32.32 秒。这两种表示不能直接互换，必须先还原秒数，再按目标时钟映射。[openairplay 字段](https://github.com/openairplay/airplay2-receiver/blob/6c343d3679ddb561c61566985acaaf587d0a3bd3/ap2/connections/session_properties.py#L95-L103)、[tvpipe 固定点转换](https://github.com/mitsuhiko/tvpipe/blob/22111c0007e4241d7426b7c9e0e54f9859df8c0f/crates/tvpipe/src/airplay/timing.rs#L18-L55)
+6. **gPTP `correctionField` 必须按有符号数读取。** IEEE 1588 的 `correctionField` 是以 `2^-16` 纳秒为单位的有符号 64 位值；负校正若按无符号数解释，会把一个小的路径校正变成巨大的正偏移。Follow_Up 还必须匹配待处理 Sync 的 sequenceId 和 source clock identity，避免把其他时钟的时间戳套到当前会话。
 
 ## 当前实现对照
 
